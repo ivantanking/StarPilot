@@ -802,7 +802,7 @@ assert.deepEqual(pendingChannels.otherBranches.map(branch => branch.name), ['dev
 const legacyChannels = page('Dom', ['Dom', 'StarPilot', 'dev', 'testing', 'stable'])
 SoftwarePage.methods.syncDraftBranch.call(legacyChannels, 'Dom')
 assert.equal(legacyChannels.primaryChoice, 'other:')
-assert.deepEqual(legacyChannels.otherBranches.map(branch => branch.name), ['Dom', 'StarPilot', 'dev'])
+assert.deepEqual(legacyChannels.otherBranches.map(branch => branch.name), ['dev', 'Dom', 'StarPilot'])
 branchLayout.draftBranch = 'beta'
 await branchLayout.changeBranch()
 assert.deepEqual(branchLayout.calls, ['beta'])
@@ -822,22 +822,11 @@ assert.doesNotMatch(SoftwarePage.template, /<p v-if="primaryBranchHelp"/)
 assert.match(SoftwarePage.template, /DriveStatePanel offroad-only :lockout="operations\?\.parked === false"/)
 
 
-const installPreferences = fixture()
-const installOptions = {...operations, canConfigure:true, automaticInstalls:false, restartSchedule:'0 0 * * *',
-  installPreferenceRevision:'0'.repeat(32),restartTimezone:'UTC'}
-assert.ok(validSoftwareSnapshot(snapshot({operations:installOptions})))
-assert.equal(validSoftwareSnapshot(snapshot({operations:{...installOptions,automaticInstalls:'yes'}})),false)
-installPreferences.feed.start()
-await installPreferences.reply(0,snapshot({operations:installOptions}))
-installPreferences.feed.configureInstallPreferences(true,' 0  0 * * * ','Asia/Tokyo')
-assert.deepEqual(JSON.parse(installPreferences.requests[1].options.body),{action:'install-preferences',automaticInstalls:true,
-  restartSchedule:'0 0 * * *',expectedRevision:'0'.repeat(32),restartTimezone:'Asia/Tokyo'})
-await installPreferences.reply(1,snapshot({operations:{...installOptions,automaticInstalls:true,installPreferenceRevision:'a'.repeat(32)}}))
-assert.equal(installPreferences.feed.installBaseline,null,'enabling the schedule does not install immediately')
-installPreferences.feed.stop()
-assert.match(SoftwarePage.template,/Install updates automatically/)
-assert.match(SoftwarePage.template,/Automatic restart schedule/)
-assert.deepEqual(SoftwarePage.data().restartCronFields,['0','0','*','*','*'])
+assert.doesNotMatch(SoftwarePage.template,/Restart automatically to apply updates|Automatic restart schedule/)
+assert.equal(SoftwarePage.methods.configureAutomaticInstalls,undefined)
+assert.equal(SoftwarePage.methods.saveRestartSchedule,undefined)
+assert.match(SoftwarePage.template,/Restarts automatically when ready/)
+assert.match(SoftwarePage.template,/>Download only<\/button>/)
 
 const previousTimezone = process.env.TZ
 try {
@@ -848,19 +837,16 @@ try {
   if (previousTimezone === undefined) delete process.env.TZ
   else process.env.TZ = previousTimezone
 }
-assert.match(SoftwarePage.template, /is ready for install\. Click Update when ready\./)
-assert.match(SoftwarePage.template, /Auto install will run at/)
-
-assert.match(SoftwarePage.template, /reported\(operations.nextRestartAt\)/)
-
-assert.ok(SoftwarePage.computed.restartTimezones.call({restartTimezone:'Asia/Tokyo',operations:{restartTimezone:'UTC'}}).includes('Asia/Tokyo'))
-assert.equal(SoftwarePage.computed.restartScheduleChanged.call({restartCronFields:['0','0','*','*','*'],restartTimezone:'Asia/Tokyo',
-  operations:{restartSchedule:'0 0 * * *',restartTimezone:'UTC'}}),true)
-let toggleSettings
-SoftwarePage.methods.configureAutomaticInstalls.call({operations:{restartSchedule:'0 0 * * *',restartTimezone:'UTC'},restartTimezone:'Asia/Tokyo',
-  feed:{configureInstallPreferences:(...args)=>{toggleSettings=args}}},true)
-assert.deepEqual(toggleSettings,[true,'0 0 * * *','UTC'],'toggle preserves the saved timezone')
-
+assert.match(SoftwarePage.template, /is saved for offline installation\. Select it below to install\./)
 assert.deepEqual(softwareProgress({...updater, state: "downloading..."},
   {progress: {stage: "agnos", detail: "Downloading and writing AGNOS system", percent: 37}}),
   {active: true, failed: false, percent: 37, label: "Downloading and installing AGNOS", detail: "Downloading and writing AGNOS system"})
+
+const automaticPreparation = []
+const automaticUpdate = fixture(true, () => {}, baseline => automaticPreparation.push(baseline))
+automaticUpdate.feed.start()
+await automaticUpdate.reply(0,snapshot({operations:{...operations,progress:{stage:'rebooting',detail:'Restarting',percent:null},
+  request:request('download','complete','Dom')}}))
+assert.equal(automaticUpdate.feed.installBaseline.action,'download')
+assert.equal(automaticPreparation.length,1)
+automaticUpdate.feed.stop()

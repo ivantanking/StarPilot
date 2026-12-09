@@ -23,6 +23,8 @@ from openpilot.starpilot.ui.onroad_state import OnroadState, SpeedLimitObservati
 from openpilot.starpilot.ui.settings_state import Destination, SettingsState
 from openpilot.starpilot.ui.shell import ShellInput, ShellMode, ShellSnapshot
 from openpilot.starpilot.ui.software_state import SoftwareState
+from openpilot.starpilot.ui.tests.test_software_update import native_fixture
+from openpilot.starpilot.ui.software_options import SoftwareOptions
 from openpilot.system.ui.lib.application import gui_app, MouseEvent, MousePos
 from openpilot.system.ui.widgets import DialogResult
 from openpilot.system.ui.widgets import list_view
@@ -51,7 +53,7 @@ class NativeSettingsTests(unittest.TestCase):
     self.pushed = self.enterContext(patch.object(gui_app, 'push_widget'))
     self.enterContext(patch.object(list_view, 'measure_text_cached', return_value=rl.Vector2(100, 50)))
     self.enterContext(patch.object(list_view, 'gui_label'))
-    self.enterContext(patch.object(list_view, 'HtmlRenderer', side_effect=lambda *a, **kw: Mock(elements=[])))
+    self.enterContext(patch.object(list_view, 'HtmlRenderer', side_effect=lambda *a, **kw: Mock(elements=[], get_total_height=Mock(return_value=80))))
     self.enterContext(patch.object(Label, '_render'))
     self.enterContext(patch('openpilot.system.ui.widgets.device', NS(awake=True)))
     for name in ('draw_rectangle_rounded', 'draw_circle', 'draw_line', 'draw_text_ex', 'begin_scissor_mode', 'end_scissor_mode'):
@@ -59,6 +61,8 @@ class NativeSettingsTests(unittest.TestCase):
     self.enterContext(patch.object(rl, 'get_mouse_wheel_move', return_value=0))
     self.enterContext(patch.object(rl, 'get_frame_time', return_value=1 / 60))
     self.software = software.SoftwareLayout()
+    self.update = self.software._direct_update = native_fixture(lambda: self.offroad)
+    self.software._options = SoftwareOptions(self.update)
     self.device = device.DeviceLayout()
     self.bounds = rl.Rectangle(550, 25, 1560, 1030)
     self.snapshot = ShellSnapshot(ShellMode.SETTINGS, reference_state(), SettingsState(),
@@ -79,14 +83,13 @@ class NativeSettingsTests(unittest.TestCase):
     self.event(panel, *point, released=True, t=1.1)
 
   def test_desk_buttons_and_scrolling_use_native_widgets(self):
-    with patch.object(software.subprocess, 'run') as signal:
-      self.click(self.software, self.software._download_btn)
-      signal.assert_any_call("pkill -SIGUSR1 -f openpilot.system.updated.updated", shell=True)
-    self.assertEqual(sum(call.args == ("pkill -SIGUSR1 -f openpilot.system.updated.updated",) for call in signal.call_args_list), 1)
-    self.software._waiting_for_updater = False
-    with patch.object(software, 'MultiOptionDialog', return_value='branch chooser'):
+    with patch.object(self.update.owner, 'action') as signal:
+      self.click(self.software, self.software._check_btn)
+      self.assertEqual(signal.call_args.args[:2], ('check', {'action': 'check'}))
+    self.assertEqual(sum(call.args[0] == "check" for call in signal.call_args_list), 1)
+    with patch.object(self.software._options, 'branch') as chooser:
       self.click(self.software, self.software._branch_btn)
-    self.pushed.assert_called_once_with('branch chooser')
+    chooser.assert_called_once()
     camera = next(item for item in self.device._scroller._items if item.title == 'Cabin Camera')
     with patch.object(device, 'CabinCameraDialog', return_value='camera'):
       self.click(self.device, camera)
@@ -106,9 +109,104 @@ class NativeSettingsTests(unittest.TestCase):
         panel.show_event()
         self.assertEqual(panel._scroller.scroll_panel.offset, 0)
 
+  def test_download_progress_is_only_on_the_download_control(self):
+    self.update.operations['progress'] = {'stage': 'agnos', 'detail': 'Downloading AGNOS system', 'percent': 42}
+    self.software._update_state()
+    self.assertNotIn('Update Software', [getattr(item, 'title', '') for item in self.software._scroller._items])
+    self.assertEqual(self.software._download_btn.action_item.value, 'Downloading AGNOS system (42%)')
+    self.assertIs(self.software._check_btn, self.software._version_item)
+    self.assertEqual(self.software._auto_updates_toggle.description, 'Download and install while parked. Restarts automatically when ready.')
+
+  def test_real_software_adapter_shows_description_and_opens_the_full_git_status(self):
+    from openpilot.starpilot.ui import starpilot_settings_adapter_large as adapter
+    from openpilot.starpilot.ui.feature_settings_state import FeatureUiAction
+    from openpilot.starpilot.ui.tests.test_feature_settings_visuals import fake_fonts
+    pane = adapter.StarPilotSettingsAdapterLarge(self.software, fake_fonts(), 'Software', Mock())
+    pane.show_event()
+    self.update.operations['reason'] = 'git fetch origin testing: full failure output'
+    pane._update_state()
+    rows = pane.snapshot().rows
+    automatic = next(row for row in rows if row.key == str(id(self.software._auto_updates_toggle)))
+    self.assertEqual(automatic.reason, 'Download and install while parked. Restarts automatically when ready.')
+    download = next(row for row in rows if row.key == str(id(self.software._download_btn)))
+    pane._emit(FeatureUiAction('details', download))
+    dialog = self.pushed.call_args.args[0]
+    self.assertIsInstance(dialog, adapter.LiveSoftwareStatusDialog)
+    self.assertIn('git fetch origin testing: full failure output', dialog.text)
+    with patch.object(dialog, 'set_text') as update_text:
+      self.update.operations['reason'] = 'git fetch origin testing: receiving objects 42%'
+      dialog._update_state()
+      self.assertIn('receiving objects 42%', update_text.call_args.args[0])
+      dialog._update_state()
+      update_text.assert_called_once()
+      self.update.operations['reason'] = 'Update ready to install'
+      dialog._update_state()
+      self.assertIn('Update ready to install', update_text.call_args.args[0])
+
+  def test_small_download_status_survives_button_initialization_and_refresh(self):
+    from openpilot.selfdrive.ui.mici.layouts.settings.software import SoftwareActionButton
+    with patch.object(gui_app, 'texture', return_value=rl.Texture()):
+      button = SoftwareActionButton(self.update, 'download update', Mock(), lambda: True, lambda: self.update.operation_detail)
+      self.update.operations['progress'] = {'stage': 'fetching', 'detail': 'Receiving objects: 42%'}
+      button._update_state()
+      self.assertEqual(button.value, 'Receiving objects: 42%')
+      self.update.operations['progress']['detail'] = 'Downloaded update is ready to install.'
+      button._update_state()
+      self.assertEqual(button.value, 'Downloaded update is ready to install.')
+
+  def test_small_download_uses_compact_progress_and_a_proportional_bar(self):
+    from openpilot.selfdrive.ui.mici.layouts.settings.software import DownloadUpdateButton
+    from openpilot.selfdrive.ui.mici.widgets.button import BigButton
+    with patch.object(gui_app, 'texture', return_value=rl.Texture()):
+      button = DownloadUpdateButton(self.update)
+      self.update.operations['progress'] = {'stage': 'fetching', 'detail': 'Receiving objects: a long Git status', 'percent': 42}
+      button._update_state()
+      self.assertEqual(button.value, 'Downloading 42%')
+      button.set_rect(rl.Rectangle(20, 30, 402, 180))
+      with patch.object(BigButton, '_draw_content'), patch.object(rl, 'draw_rectangle_rounded') as draw:
+        button._draw_content(30)
+      track, fill = [call.args[0] for call in draw.call_args_list]
+      self.assertAlmostEqual(fill.width, track.width * .42, places=4)
+      self.assertGreaterEqual(track.y, 30 + 160)
+      self.update.operations['progress'] = {'stage': 'agnos', 'detail': 'Starting operating system download', 'percent': None}
+      button._update_state()
+      self.assertEqual(button.value, 'Updating')
+      self.assertIsNone(button.percent)
+      self.update.operations['progress'] = {'stage': 'finalizing', 'detail': 'Copying many files', 'percent': 100}
+      button._update_state()
+      self.assertEqual(button.value, 'Preparing 100%')
+      self.update.operations.update(progress={}, preparedCommit='a' * 40)
+      button._update_state()
+      self.assertEqual(button.value, 'Ready')
+      self.assertIsNone(button.percent)
+      self.update.error = 'A long Git command failed'
+      button._update_state()
+      self.assertEqual(button.value, 'Failed')
+
+  def test_small_software_controls_have_no_extra_helper_rows(self):
+    from openpilot.selfdrive.ui.mici.layouts.settings import software as compact
+    with patch.object(compact, 'ui_state', self.ui), patch.object(gui_app, 'texture', return_value=rl.Texture()):
+      panel = compact.SoftwareLayoutMici(self.update)
+    self.assertTrue(all(item.rect.height == 180 for item in panel._scroller._items))
+    self.assertEqual(sum(isinstance(item, compact.DownloadUpdateButton) for item in panel._scroller._items), 1)
+
+  def test_download_status_expands_when_the_status_text_is_tapped(self):
+    self.update.operations['reason'] = 'git fetch origin testing: ' + 'long output ' * 20
+    self.software._update_state()
+    row = self.software._download_btn
+    row.set_rect(rl.Rectangle(0, 0, 1560, 170))
+    self.assertFalse(row.description_visible)
+    row._handle_mouse_release(MousePos(700, 85))
+    self.assertTrue(row.description_visible)
+    self.assertIn('git fetch origin testing:', row.description)
+    self.software._update_state()
+    row._handle_mouse_release(MousePos(700, 85))
+    self.assertFalse(row.description_visible)
+
   def test_restored_controls_and_confirmation_recheck(self):
     self.click(self.software, self.software._auto_updates_toggle)
-    self.assertFalse(automatic_downloads(self.params))
+    self.assertEqual(self.update.owner.action.call_args.args[:2], ('preferences',
+      {'action': 'preferences', 'automaticDownloads': False, 'expectedAutomaticDownloads': True}))
     self.assertFalse(self.params.get_bool('DisableUpdates'))
     with patch.object(software.Path, 'read_text', return_value='example failure'), patch.object(software, 'ConfirmDialog') as dialog:
       self.software._on_error_log()
@@ -135,18 +233,16 @@ class NativeSettingsTests(unittest.TestCase):
     with patch.object(software, 'ConfirmDialog') as dialog:
       self.software._on_uninstall()
     uninstall = dialog.call_args.kwargs['callback']
-    with patch.object(software, 'MultiOptionDialog') as dialog:
+    with patch.object(self.software._options, 'choose') as dialog:
       self.software._on_select_branch()
-    branch = dialog.call_args.kwargs['callback']
-    self.enterContext(patch.object(self.software._branch_dialog, 'selection', 'Dom', create=True))
+    branch = dialog.call_args.args[3]
     self.params.put_bool('UpdateAvailable', True, block=True)
     self.offroad = False
-    with patch.object(software.subprocess, 'run') as signal:
+    with patch.object(self.update.owner, 'action') as signal:
       self.software._on_download_update()
-      self.software._on_install_update()
       self.software._on_auto_updates_toggle(False)
       uninstall(DialogResult.CONFIRM)
-      branch(DialogResult.CONFIRM)
+      branch('Dom')
     signal.assert_not_called()
     self.assertFalse(self.params.get_bool('DoReboot'))
     self.assertFalse(self.params.get_bool('DoUninstall'))
@@ -176,7 +272,7 @@ class NativeSettingsTests(unittest.TestCase):
     session.pip_renderer = Mock()
     session.notice = ''
     session.network_layer = None
-    with patch.object(runtime_app, 'placed_at'), patch.object(software.subprocess, 'run') as signal, \
+    with patch.object(runtime_app, 'placed_at'), patch.object(self.update.owner, 'action') as signal, \
          patch.object(device, 'CabinCameraDialog', return_value='camera'):
       for destination, panel in ((Destination.DEVICE, self.device), (Destination.SOFTWARE, self.software)):
         with self.subTest(destination=destination):
@@ -191,7 +287,7 @@ class NativeSettingsTests(unittest.TestCase):
           emitted = Mock()
           session.input = ShellInput(Profile.LARGE, emitted, native_panels=runtime_app.NATIVE_SETTINGS_PANELS)
           page = runtime_app.StarShellPage(session, ShellMode.SETTINGS)
-          item = (self.software._download_btn if destination == Destination.SOFTWARE else
+          item = (self.software._check_btn if destination == Destination.SOFTWARE else
                   next(item for item in self.device._scroller._items if item.title == 'Cabin Camera'))
           rect = item.get_right_item_rect(item.rect)
           point = MousePos(rect.x + rect.width - 100, item.rect.y + 85)
@@ -200,8 +296,8 @@ class NativeSettingsTests(unittest.TestCase):
             page.render(rl.Rectangle(0, 0, 2160, 1080))
           gui_app._mouse_events = []
           emitted.assert_not_called()
-    signal.assert_any_call("pkill -SIGUSR1 -f openpilot.system.updated.updated", shell=True)
-    self.assertEqual(sum(call.args == ("pkill -SIGUSR1 -f openpilot.system.updated.updated",) for call in signal.call_args_list), 1)
+    self.assertEqual(signal.call_args.args[:2], ('check', {'action': 'check'}))
+    self.assertEqual(sum(call.args[0] == "check" for call in signal.call_args_list), 1)
     self.pushed.assert_called_once_with('camera')
 
   def test_layout_reuses_native_panels_and_preserves_galaxy_entry(self):

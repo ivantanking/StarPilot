@@ -59,6 +59,7 @@ dev = [
   "pytest>=8,<9",
   "pytest-xdist>=3,<4",
   "pytest-mock>=3,<4",
+  "nodejs-wheel>=24,<25",
 ]
 safety = [
   "cffi",
@@ -149,8 +150,8 @@ lint.ignore = [
   "B027",
   "UP007",  # this doesn't play nice with raylib atm
 ]
-line-length = 160
 lint.flake8-implicit-str-concat.allow-multiline = false
+line-length = 160
 extend-exclude = ["openpilot/starpilot/galaxy_bluetooth/vendor"]  # unmodified third-party sources
 
 [tool.ruff.lint.per-file-ignores]
