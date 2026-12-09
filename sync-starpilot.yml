@@ -1,0 +1,44 @@
+name: Sync All StarPilot Branches
+
+on:
+  schedule:
+    - cron: '0 */2 * * *' # 每 2 小時自動檢查更新一次
+  workflow_dispatch:       # 支援手動點擊立即執行
+
+permissions:
+  contents: write
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          ref: my-starpilot
+          fetch-depth: 0
+
+      - name: Configure Git
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@https://github.com"
+
+      - name: Sync all upstream branches
+        run: |
+          git remote add upstream https://github.com
+          git fetch upstream --prune
+
+          # 1. 將上游的所有分支一併對應同步到你的 GitHub（排除你的專屬分支 my-starpilot）
+          for branch in $(git branch -r | grep 'upstream/' | grep -v 'HEAD' | sed 's/ *upstream\///'); do
+            if [ "$branch" != "my-starpilot" ]; then
+              echo "Syncing branch: $branch"
+              git push origin "refs/remotes/upstream/$branch:refs/heads/$branch" --force
+            fi
+          done
+
+      - name: Merge target branch into my-starpilot
+        run: |
+          # 2. 將主力分支（stable）合併進 my-starpilot，保留你的自訂內容
+          git checkout my-starpilot
+          git merge upstream/stable -X theirs --no-edit
+          git push origin my-starpilot
