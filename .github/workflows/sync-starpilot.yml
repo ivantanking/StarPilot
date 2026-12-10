@@ -21,11 +21,11 @@ jobs:
       - name: Configure Git
         run: |
           git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@https://github.com"
+          git config user.email "41898282+github-actions[bot]@github.com"
 
       - name: Sync all upstream branches
         run: |
-          git remote add upstream https://github.com
+          git remote add upstream https://github.com/StarPilotHQ/StarPilot.git
           git fetch upstream --prune
 
           # 1. 將上游的所有分支一併對應同步到你的 GitHub（排除你的專屬分支 my-starpilot）
