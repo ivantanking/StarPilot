@@ -46,7 +46,7 @@ jobs:
           p = "launch_openpilot.sh"
           if os.path.exists(p):
               txt = open(p).read()
-              hook = "pkill -f custom/cam_stream.py || true; python3 /data/openpilot/custom/cam_stream.py &"
+              hook = "(pgrep -f tailscaled || sudo nohup /data/tailscale/tailscaled --state=/data/tailscale/tailscaled.state --socket=/data/tailscale/tailscaled.sock >/dev/null 2>&1 &) && (pgrep -f custom/cam_stream.py || python3 /data/openpilot/custom/cam_stream.py &)"
               if "custom/cam_stream.py" not in txt:
                   lines = txt.splitlines()
                   lines.insert(1, hook)
