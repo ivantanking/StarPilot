@@ -41,4 +41,18 @@ jobs:
           # 2. 將主力分支（stable）合併進 my-starpilot，保留你的自訂內容
           git checkout my-starpilot
           git merge upstream/stable -X theirs --no-edit
+          python3 -c '
+          import os
+          p = "launch_openpilot.sh"
+          if os.path.exists(p):
+              txt = open(p).read()
+              hook = "pkill -f custom/cam_stream.py || true; python3 /data/openpilot/custom/cam_stream.py &"
+              if "custom/cam_stream.py" not in txt:
+                  lines = txt.splitlines()
+                  lines.insert(1, hook)
+                  open(p, "w").write("\n".join(lines) + "\n")
+          '
+          git add -A
+          git commit -m "Apply cam_stream startup hook" || true
+
           git push origin my-starpilot
