@@ -12,7 +12,17 @@ def catalog(code):
   if code == "en":
     return {}
   messages, _ = load_translations(TRANSLATIONS_DIR.joinpath(f"app_{code}.po"))
-  return {source: translated for source, translated in messages.items() if translated and source != translated}
+  result = {source: translated for source, translated in messages.items() if translated and source != translated}
+  if code == "zh-CHT":
+    try:
+      import sys
+      if "/data/openpilot" not in sys.path:
+        sys.path.insert(0, "/data/openpilot")
+      from custom.galaxy_zh_cht import EXTRA_ZH_CHT
+      result.update(EXTRA_ZH_CHT)
+    except Exception:
+      pass
+  return result
 
 
 def language_snapshot(params, previous=""):
