@@ -195,7 +195,7 @@ class BitmapFonts:
     # Rebuild when text has characters outside the atlas, else Raylib draws them as "?".
     if language not in fonts or not self._language_chars.issuperset(text):
       filename = {"ja": "NotoSansCJKjp-Regular.otf", "ko": "NotoSansCJKkr-Regular.otf",
-                  "zh-CHS": "NotoSansCJKsc-Regular.otf", "zh-CHT": "NotoSansCJKtc-Regular.otf",
+                  "zh-CHS": "NotoSansCJKsc-Regular.otf", "zh-CHT": "NotoSansCJKtc-Regular.otf", "main_zh-CHT": "NotoSansCJKtc-Regular.otf", "zh-Hant": "NotoSansCJKtc-Regular.otf",
                   "th": "NotoSansThai-Regular.ttf"}.get(language, "Inter-Regular.ttf")
       directory = Path(__file__).parents[2] / "selfdrive/assets/fonts"
       chars = set(map(chr, range(32, 127))) | set(text) | (self._language_chars if language in fonts else set())
