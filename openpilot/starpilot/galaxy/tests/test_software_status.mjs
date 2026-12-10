@@ -577,6 +577,20 @@ returnToStable.operations = { ...returnToStable.operations, canInstall: false, c
 Object.defineProperty(returnToStable, 'branchChanging', { get: () => SoftwarePage.computed.branchChanging.call(returnToStable) })
 assert.equal(returnToStable.branchChanging, true)
 assert.equal(SoftwarePage.computed.canUpdate.call(returnToStable), true)
+
+const upToDate = page('testing', ['stable', 'testing'], 'testing')
+upToDate.draftBranch = 'testing'
+upToDate.operations.canFastUpdate = true
+upToDate.data.updater = {...updater, targetChangeFound:false, finalizedUpdateReady:false, lastFetchAt:'2026-12-09T12:00:00Z'}
+assert.equal(SoftwarePage.computed.canUpdate.call(upToDate), false)
+assert.equal(SoftwarePage.computed.stagedDownloadAt.call(upToDate), null)
+upToDate.data.updater.finalizedUpdateReady = true
+upToDate.operations.preparedCommit = 'b'.repeat(40)
+assert.equal(SoftwarePage.computed.stagedDownloadAt.call(upToDate), '2026-12-09T12:00:00Z')
+upToDate.operations.preparedCommit = upToDate.data.installed.commit
+assert.equal(SoftwarePage.computed.stagedDownloadAt.call(upToDate), null)
+assert.match(SoftwarePage.template, /button v-else type="button" class="gx-btn" :disabled="actionDisabled \|\| !canUpdate" @click="askUpdate"/)
+assert.match(SoftwarePage.template, /span v-if="stagedDownloadAt"/)
 SoftwarePage.methods.askUpdate.call(returnToStable)
 assert.equal(returnToStable.dialog.action, 'update')
 assert.equal(returnToStable.dialog.branch, 'stable')
@@ -794,6 +808,13 @@ await SoftwarePage.methods.onPrimaryBranchChange.call(branchLayout)
 assert.equal(branchLayout.draftBranch, '')
 assert.deepEqual(branchLayout.calls, [], 'opening Other does not refresh metadata without a branch')
 assert.deepEqual(branchLayout.otherBranches.map(branch => branch.name), ['beta'])
+const unpublishedBranch = page('feature/local', ['stable', 'testing', 'beta'], 'feature/local')
+unpublishedBranch.operations.branchChoices = {primary:[{name:'stable'},{name:'testing'}],other:['beta']}
+SoftwarePage.methods.syncDraftBranch.call(unpublishedBranch, 'feature/local')
+assert.equal(unpublishedBranch.primaryChoice, 'other:')
+assert.equal(unpublishedBranch.draftBranch, 'feature/local')
+assert.deepEqual(unpublishedBranch.otherBranches, [{name:'beta',available:true},{name:'feature/local',available:false}],
+  'the current unpublished branch remains in the list so its selected value can be displayed')
 const pendingChannels = page('Dom', ['Dom', 'StarPilot', 'dev'])
 SoftwarePage.methods.syncDraftBranch.call(pendingChannels, 'Dom')
 assert.deepEqual(pendingChannels.primaryBranches, ['StarPilot', 'Dom'])
@@ -825,7 +846,7 @@ assert.match(SoftwarePage.template, /DriveStatePanel offroad-only :lockout="oper
 assert.doesNotMatch(SoftwarePage.template,/Restart automatically to apply updates|Automatic restart schedule/)
 assert.equal(SoftwarePage.methods.configureAutomaticInstalls,undefined)
 assert.equal(SoftwarePage.methods.saveRestartSchedule,undefined)
-assert.match(SoftwarePage.template,/Restarts automatically when ready/)
+assert.match(SoftwarePage.template,/switchRow\('Automatic updates', operations.automaticDownloads, 'Download and install while parked\. Restarts automatically\.'/)
 assert.match(SoftwarePage.template,/>Download only<\/button>/)
 
 const previousTimezone = process.env.TZ

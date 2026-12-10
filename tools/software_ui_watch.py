@@ -63,6 +63,7 @@ def watch(args, *, runtime=None, interval=.3):
         if args.seconds:
           arguments += ['--seconds', str(args.seconds)]
         def launch():
+          runtime.private_ipc()
           return subprocess.Popen(arguments, cwd=runtime.work, env=runtime.environment(), start_new_session=True)
         child = launch()
         pending_since = None

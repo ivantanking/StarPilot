@@ -35,7 +35,7 @@ def test_other_branch_uses_text_input_then_metadata_only(compact):
   options = SoftwareOptions(update, compact=compact)
   with patch.object(options, 'choose') as choose, patch.object(options, 'input') as input_field:
     options.branch()
-    assert [row[0] for row in choose.call_args.args[1]] == ['Stable', 'Testing', 'Other…']
+    assert [row[0] for row in choose.call_args.args[1]] == ['Stable', 'Testing', update.branch, 'Other…']
     choose.call_args.args[3]('other:')
     input_field.assert_called_once()
     input_field.call_args.args[2](' feature/example ')

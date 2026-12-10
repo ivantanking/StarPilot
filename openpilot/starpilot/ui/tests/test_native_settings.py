@@ -79,12 +79,15 @@ class NativeSettingsTests(unittest.TestCase):
     panel.render(self.bounds)
     rect = item.get_right_item_rect(item.rect)
     point = rect.x + rect.width - 100, item.rect.y + 85
+    if isinstance(item.action_item, list_view.DualButtonAction):
+      button = item.action_item.left_button.rect
+      point = button.x + button.width / 2, button.y + button.height / 2
     self.event(panel, *point, pressed=True, down=True)
     self.event(panel, *point, released=True, t=1.1)
 
   def test_desk_buttons_and_scrolling_use_native_widgets(self):
     with patch.object(self.update.owner, 'action') as signal:
-      self.click(self.software, self.software._check_btn)
+      self.click(self.software, self.software._download_btn)
       self.assertEqual(signal.call_args.args[:2], ('check', {'action': 'check'}))
     self.assertEqual(sum(call.args[0] == "check" for call in signal.call_args_list), 1)
     with patch.object(self.software._options, 'branch') as chooser:
@@ -114,8 +117,55 @@ class NativeSettingsTests(unittest.TestCase):
     self.software._update_state()
     self.assertNotIn('Update Software', [getattr(item, 'title', '') for item in self.software._scroller._items])
     self.assertEqual(self.software._download_btn.action_item.value, 'Downloading AGNOS system (42%)')
-    self.assertIs(self.software._check_btn, self.software._version_item)
-    self.assertEqual(self.software._auto_updates_toggle.description, 'Download and install while parked. Restarts automatically when ready.')
+    self.assertEqual(self.software._download_btn.title, 'Update')
+    self.assertEqual(self.software._auto_updates_toggle.title, 'Automatic Updates')
+    self.assertIsInstance(self.software._version_item.action_item, list_view.TextAction)
+    self.assertEqual(self.software._auto_updates_toggle.description, 'Download and install while parked. Restarts automatically.')
+
+  def test_current_other_branch_can_reopen_the_branch_input(self):
+    self.update.operations['availableBranches'] = ['stable', 'testing', 'feature/example']
+    self.update.draft_branch = 'feature/example'
+    self.software._options.branch()
+    dialog = self.pushed.call_args.args[0]
+    self.assertEqual(dialog.options, ['Stable', 'Testing', 'feature/example', 'Other…'])
+    self.assertEqual(dialog.current, 'feature/example')
+    with patch('openpilot.system.ui.widgets.option_dialog.gui_label'), patch.object(dialog.scroller, 'render'), \
+         patch.object(dialog.cancel_button, 'render'), patch.object(dialog.select_button, 'render'):
+      dialog._render(self.bounds)
+      self.assertFalse(dialog.select_button.enabled)
+      dialog._on_option_clicked('Other…')
+      dialog._render(self.bounds)
+    self.assertTrue(dialog.select_button.enabled)
+    with patch.object(gui_app, 'pop_widget'), patch.object(self.software._options, 'input') as input_field:
+      dialog._set_result(DialogResult.CONFIRM)
+    self.assertEqual(input_field.call_args.args[:2], ('Other branch name', 'feature/example'))
+    self.update.draft_branch = 'stable'
+    self.software._options.branch()
+    dialog = self.pushed.call_args.args[0]
+    self.assertEqual(dialog.current, 'Stable')
+    self.assertEqual(dialog.options, ['Stable', 'Testing', 'Other…'])
+
+  def test_update_row_keeps_check_enabled_when_no_update_is_available(self):
+    from openpilot.starpilot.ui import starpilot_settings_adapter_large as adapter
+    from openpilot.starpilot.ui.feature_settings_state import FeatureUiAction
+    from openpilot.starpilot.ui.tests.test_feature_settings_visuals import fake_fonts
+    pane = adapter.StarPilotSettingsAdapterLarge(self.software, fake_fonts(), 'Software', Mock())
+    pane.show_event()
+    pane._update_state()
+    row = next(row for row in pane.snapshot().rows if row.key == str(id(self.software._download_btn)))
+    self.assertEqual(row.actions, (('Check for updates', True), ('UPDATE', False)))
+    with patch.object(self.update.owner, 'action') as submit:
+      pane._emit(FeatureUiAction('action', row, 1))
+      submit.assert_not_called()
+      pane._emit(FeatureUiAction('action', row, 0))
+      self.assertEqual(submit.call_args.args[:2], ('check', {'action': 'check'}))
+      submit.reset_mock()
+      self.update.status['updater']['targetChangeFound'] = True
+      pane._update_state()
+      row = next(row for row in pane.snapshot().rows if row.key == str(id(self.software._download_btn)))
+      self.assertEqual(row.actions, (('Check for updates', True), ('UPDATE', True)))
+      pane._emit(FeatureUiAction('action', row, 1))
+      self.assertEqual(submit.call_args.args[:2], ('download', {'action': 'download', 'branch': self.update.branch}))
 
   def test_real_software_adapter_shows_description_and_opens_the_full_git_status(self):
     from openpilot.starpilot.ui import starpilot_settings_adapter_large as adapter
@@ -127,7 +177,7 @@ class NativeSettingsTests(unittest.TestCase):
     pane._update_state()
     rows = pane.snapshot().rows
     automatic = next(row for row in rows if row.key == str(id(self.software._auto_updates_toggle)))
-    self.assertEqual(automatic.reason, 'Download and install while parked. Restarts automatically when ready.')
+    self.assertEqual(automatic.reason, 'Download and install while parked. Restarts automatically.')
     download = next(row for row in rows if row.key == str(id(self.software._download_btn)))
     pane._emit(FeatureUiAction('details', download))
     dialog = self.pushed.call_args.args[0]
@@ -189,6 +239,29 @@ class NativeSettingsTests(unittest.TestCase):
       panel = compact.SoftwareLayoutMici(self.update)
     self.assertTrue(all(item.rect.height == 180 for item in panel._scroller._items))
     self.assertEqual(sum(isinstance(item, compact.DownloadUpdateButton) for item in panel._scroller._items), 1)
+    self.assertEqual(next(item for item in panel._scroller._items if isinstance(item, compact.DownloadUpdateButton)).get_text(), 'update')
+    self.assertEqual(next(item for item in panel._scroller._items if isinstance(item, compact.SoftwarePreferenceToggle)).get_text(), 'automatic updates')
+
+  def test_small_branch_picker_marks_current_custom_branch_and_removes_it_after_switching(self):
+    self.update.operations['availableBranches'] = ['stable', 'testing', 'feature/example']
+    self.update.draft_branch = 'feature/example'
+    with patch.object(gui_app, 'texture', return_value=rl.Texture()):
+      options = SoftwareOptions(self.update, compact=True)
+      options.branch()
+      page = self.pushed.call_args.args[0]
+      buttons = page._scroller._items
+      self.assertEqual([button.get_text() for button in buttons], ['Stable', 'Testing', 'feature/example', 'Other…'])
+      self.assertEqual(buttons[2].get_value(), '')
+      self.assertTrue(buttons[2]._checked)
+      self.assertFalse(buttons[0]._checked)
+      self.assertFalse(buttons[2].enabled)
+      self.assertTrue(buttons[3].enabled)
+      self.update.draft_branch = 'stable'
+      options.branch()
+      buttons = self.pushed.call_args.args[0]._scroller._items
+      self.assertEqual([button.get_text() for button in buttons], ['Stable', 'Testing', 'Other…'])
+      self.assertFalse(buttons[0].enabled)
+      self.assertTrue(buttons[0]._checked)
 
   def test_download_status_expands_when_the_status_text_is_tapped(self):
     self.update.operations['reason'] = 'git fetch origin testing: ' + 'long output ' * 20
@@ -196,11 +269,11 @@ class NativeSettingsTests(unittest.TestCase):
     row = self.software._download_btn
     row.set_rect(rl.Rectangle(0, 0, 1560, 170))
     self.assertFalse(row.description_visible)
-    row._handle_mouse_release(MousePos(700, 85))
+    row._handle_mouse_release(MousePos(100, 85))
     self.assertTrue(row.description_visible)
     self.assertIn('git fetch origin testing:', row.description)
     self.software._update_state()
-    row._handle_mouse_release(MousePos(700, 85))
+    row._handle_mouse_release(MousePos(100, 85))
     self.assertFalse(row.description_visible)
 
   def test_restored_controls_and_confirmation_recheck(self):
@@ -287,10 +360,13 @@ class NativeSettingsTests(unittest.TestCase):
           emitted = Mock()
           session.input = ShellInput(Profile.LARGE, emitted, native_panels=runtime_app.NATIVE_SETTINGS_PANELS)
           page = runtime_app.StarShellPage(session, ShellMode.SETTINGS)
-          item = (self.software._check_btn if destination == Destination.SOFTWARE else
+          item = (self.software._download_btn if destination == Destination.SOFTWARE else
                   next(item for item in self.device._scroller._items if item.title == 'Cabin Camera'))
           rect = item.get_right_item_rect(item.rect)
           point = MousePos(rect.x + rect.width - 100, item.rect.y + 85)
+          if isinstance(item.action_item, list_view.DualButtonAction):
+            button = item.action_item.left_button.rect
+            point = MousePos(button.x + button.width / 2, button.y + button.height / 2)
           for pressed, released in ((True, False), (False, True)):
             gui_app._mouse_events = [MouseEvent(point, 0, pressed, released, pressed, 1)]
             page.render(rl.Rectangle(0, 0, 2160, 1080))

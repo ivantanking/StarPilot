@@ -6,16 +6,16 @@ from openpilot.system.ui.widgets.confirm_dialog import ConfirmDialog
 from openpilot.system.ui.widgets.keyboard import Keyboard
 from openpilot.system.ui.widgets.option_dialog import MultiOptionDialog
 from openpilot.system.ui.widgets.scroller import NavScroller
-from openpilot.selfdrive.ui.mici.widgets.button import BigButton
+from openpilot.selfdrive.ui.mici.widgets.button import BigButton, BigToggle
 from openpilot.selfdrive.ui.mici.widgets.dialog import BigConfirmationDialog, BigInputDialog, SettingDescriptionDialog
 
 
 class SoftwareChoicePage(NavScroller):
-  def __init__(self, rows, callback):
+  def __init__(self, rows, callback, current=None):
     super().__init__()
     for label, value, enabled in rows:
-      button = BigButton(label, '', scroll=True)
-      button.set_enabled(enabled)
+      button = BigButton(label, '', scroll=True) if value == 'other:' else BigToggle(label, initial_state=value == current)
+      button.set_enabled(enabled and value != current)
       button.set_click_callback(lambda value=value: self.dismiss(lambda: callback(value)))
       self._scroller.add_widgets([button])
 
@@ -28,7 +28,7 @@ class SoftwareOptions:
 
   def choose(self, title, rows, current, callback):
     if self.compact:
-      gui_app.push_widget(SoftwareChoicePage(rows, callback))
+      gui_app.push_widget(SoftwareChoicePage(rows, callback, current))
       return
     labels = {label: value for label, value, enabled in rows if enabled}
     current_label = next((label for label, value, _ in rows if value == current), '')
@@ -65,12 +65,15 @@ class SoftwareOptions:
       return
     choices = self.owner.branches
     rows = [(row['label'], row['name'], row['available']) for row in choices['primary']]
+    custom = self.owner.branch not in {row['name'] for row in choices['primary']}
+    if custom:
+      rows.append((self.owner.branch, self.owner.branch, True))
     rows.append(('Other…', 'other:', True))
     def selected(value):
       if not guard() or not self.owner.permitted():
         return
       if value == 'other:':
-        current = self.owner.branch if self.owner.branch in choices['other'] else ''
+        current = self.owner.branch if custom else ''
         def entered(branch):
           if guard() and self.owner.permitted():
             branch = branch.strip()
@@ -81,8 +84,7 @@ class SoftwareOptions:
         self.input('Other branch name', current, entered)
       else:
         self.owner.choose_branch(value)
-    primary = self.owner.branch if self.owner.branch in {row['name'] for row in choices['primary']} else 'other:'
-    self.choose('Branch', rows, primary, selected)
+    self.choose('Branch', rows, self.owner.branch, selected)
 
   def versions(self):
     self.owner.enable_history()

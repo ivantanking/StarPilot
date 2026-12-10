@@ -167,7 +167,7 @@ def test_clean_worktree_publishes_head_without_a_temporary_commit(tmp_path):
   assert git(root / 'remote.git', 'rev-parse', published + '^{tree}') == git(source, 'rev-parse', 'HEAD^{tree}')
 
 
-def test_dirty_worktree_snapshot_uses_a_private_index_and_real_git_files(tmp_path):
+def test_dirty_worktree_snapshot_uses_a_private_index_and_real_git_files(tmp_path, monkeypatch):
   import hashlib
   from tools.software_ui_sandbox import snapshot_worktree
   source = initialize(tmp_path / 'source-device') / 'publisher'
@@ -186,6 +186,9 @@ def test_dirty_worktree_snapshot_uses_a_private_index_and_real_git_files(tmp_pat
   (source / 'forced.tmp').write_text('Explicitly tracked despite ignore rules')
   git(source, 'add', '--force', 'forced.tmp')
   index_before = hashlib.sha256((source / '.git/index').read_bytes()).hexdigest()
+  nested = source / '.host_runtime/worktree'
+  nested.mkdir(parents=True)
+  monkeypatch.chdir(nested)
   result = snapshot_worktree(root, source)
   commit = result['commit']
   assert result['dirty'] is True

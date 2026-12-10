@@ -103,7 +103,7 @@ def snapshot_worktree(root, source):
         return subprocess.check_output(['git', '--literal-pathspecs', '--git-dir=' + str(publisher / '.git'),
                                         '--work-tree=' + str(source), '-c', 'core.hooksPath=/dev/null',
                                         '-c', 'filter.lfs.process=', '-c', 'filter.lfs.clean=', '-c', 'filter.lfs.required=false',
-                                        *arguments], env=env, input=data, stderr=subprocess.STDOUT).decode().strip()
+                                        *arguments], cwd=source, env=env, input=data, stderr=subprocess.STDOUT).decode().strip()
       index_git('read-tree', head)
       files = subprocess.check_output(['git', '-C', str(source), 'ls-files', '--cached', '--others', '--exclude-standard', '-z'])
       index_git('add', '--force', '--all', '--pathspec-from-file=-', '--pathspec-file-nul', data=files)

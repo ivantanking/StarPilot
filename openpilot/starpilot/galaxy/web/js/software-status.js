@@ -412,7 +412,12 @@ export const SoftwarePage = {
       this.data.updater.osUpdate.branch === this.data.updater.targetBranch },
     canUpdate() {
       if (this.operations?.canInstall && this.draftBranch === this.operations.selectedTarget) return true
+      if (!this.updateAvailable && !this.branchChanging) return false
       return this.operations?.canFastUpdate === true && this.branchOptions.some(branch => branch.name === this.draftBranch && branch.available)
+    },
+    stagedDownloadAt() {
+      return this.data?.updater.finalizedUpdateReady && this.operations?.preparedCommit &&
+        this.operations.preparedCommit !== this.data?.installed.commit ? this.data.updater.lastFetchAt : null
     },
     updateBanner() {
       const request = this.operations?.request
@@ -452,8 +457,10 @@ export const SoftwarePage = {
       return [['stable', 'StarPilot'], ['testing', 'Dom']].map(([name, legacy]) => available(name) ? name : available(legacy) ? legacy : name)
     },
     otherBranches() {
-      if (this.operations?.branchChoices) return this.operations.branchChoices.other.map(name => ({name, available: true}))
-      return this.branchOptions.filter(branch => branch.available && !this.primaryBranches.includes(branch.name))
+      const available = this.operations?.branchChoices?.other ||
+        this.branchOptions.filter(branch => branch.available && !this.primaryBranches.includes(branch.name)).map(branch => branch.name)
+      const current = this.draftBranch && !this.primaryBranches.includes(this.draftBranch) ? [this.draftBranch] : []
+      return [...new Set([...available, ...current])].map(name => ({name, available: available.includes(name)}))
         .sort((a, b) => a.name.localeCompare(b.name))
     },
     hasInstalledVersion() {
@@ -706,7 +713,7 @@ export const SoftwarePage = {
           <div v-if="!initialChecking && !updateProgress" class="gx-actions">
             <button type="button" class="gx-btn gx-btn--tonal" :disabled="metadataActionDisabled || !operations?.canCheck" @click="feed.action('check')">Check for updates</button>
             <button v-if="operations?.canUpdateAnyway && operations.request.target === draftBranch" type="button" class="gx-btn" :disabled="actionDisabled" @click="feed.action('update-anyway', operations.request.target)">Update anyway</button>
-            <button v-else-if="updateAvailable || branchChanging" type="button" class="gx-btn" :disabled="actionDisabled || !canUpdate" @click="askUpdate">{{ branchChanging ? 'Switch to ' + branchLabel(draftBranch) : 'Update' }}</button>
+            <button v-else type="button" class="gx-btn" :disabled="actionDisabled || !canUpdate" @click="askUpdate">{{ branchChanging ? 'Switch to ' + branchLabel(draftBranch) : 'Update' }}</button>
           </div>
           <div v-if="backgroundProgress" class="gx-update-progress" role="status" aria-live="polite">
             <div class="gx-update-progress__heading"><span>Background download · {{ backgroundProgress.label }}</span><span v-if="backgroundProgress.percent !== null">{{ Math.round(backgroundProgress.percent) }}%</span></div>
@@ -714,15 +721,15 @@ export const SoftwarePage = {
               <div class="gx-update-progress__fill" :class="{'gx-update-progress__fill--indeterminate': backgroundProgress.percent === null}" :style="backgroundProgress.percent !== null ? {width: backgroundProgress.percent + '%'} : {}"></div>
             </div><p v-if="backgroundProgress.detail" class="gx-note">{{ backgroundProgress.detail }}</p>
           </div>
-          <p v-if="data?.updater.lastCheckedAt || data?.updater.lastFetchAt" class="gx-note">
+          <p v-if="data?.updater.lastCheckedAt || stagedDownloadAt" class="gx-note">
             <span v-if="data.updater.lastCheckedAt">Checked {{ reported(data.updater.lastCheckedAt) }}</span>
-            <span v-if="data.updater.lastFetchAt"> · Downloaded {{ reported(data.updater.lastFetchAt) }}</span>
+            <span v-if="stagedDownloadAt">{{ data.updater.lastCheckedAt ? ' · ' : '' }}Downloaded {{ reported(stagedDownloadAt) }}</span>
           </p>
           <p v-if="operations?.preparedCommit && operations.preparedCommit !== data?.installed.commit" class="gx-note">
             <a v-if="repositoryUrl" class="gx-link" :href="repositoryUrl + '/commit/' + operations.preparedCommit" target="_blank" rel="noopener noreferrer" title="View commit on GitHub">{{ shortCommit(operations.preparedCommit) }}</a><span v-else>{{ shortCommit(operations.preparedCommit) }}</span> is saved for offline installation. Select it below to install.
           </p>
           <GalaxySettingRow v-if="operations?.automaticDownloads !== undefined" class="gx-row--borderless"
-            :row="switchRow('Download updates automatically', operations.automaticDownloads, 'Download and install while parked. Restarts automatically when ready.')"
+            :row="switchRow('Automatic updates', operations.automaticDownloads, 'Download and install while parked. Restarts automatically.')"
             :index="0" :busy="busy" :disabled="uncertain || !!error || !operations.canConfigure"
             :save-value="(index, value) => feed.configureAutomaticDownloads(value === 'On')" />
           <p v-if="operations?.automaticDownloads === null" class="gx-note">The download preference could not be read. Choose a setting while parked to repair it.</p>
@@ -737,7 +744,7 @@ export const SoftwarePage = {
             <label v-if="primaryChoice === 'other:'" class="gx-field-group"><span class="gx-row__label">Other branches</span>
               <GalaxySelect v-model="draftBranch" class="gx-field gx-field--full" aria-label="Other branches" :disabled="metadataActionDisabled || !operations.canCheck" @change="changeBranch">
                 <option value="" disabled>{{ otherBranches.length ? 'Select another branch' : 'No other branches available' }}</option>
-                <option v-for="branch in otherBranches" :key="branch.name" :value="branch.name">{{ branch.name }}</option>
+                <option v-for="branch in otherBranches" :key="branch.name" :value="branch.name" :disabled="!branch.available">{{ branch.name }}</option>
               </GalaxySelect>
             </label>
             <div class="gx-actions gx-version-actions">

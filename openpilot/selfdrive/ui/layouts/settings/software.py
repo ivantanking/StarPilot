@@ -10,10 +10,10 @@ from openpilot.system.ui.lib.application import gui_app
 from openpilot.system.ui.lib.multilang import tr, trn
 from openpilot.system.ui.widgets import Widget, DialogResult
 from openpilot.system.ui.widgets.confirm_dialog import ConfirmDialog
-from openpilot.system.ui.widgets.list_view import button_item, toggle_item, ListItem, ButtonAction, BUTTON_WIDTH
+from openpilot.system.ui.widgets.button import ButtonStyle
+from openpilot.system.ui.widgets.list_view import button_item, text_item, toggle_item, ListItem, DualButtonAction
 from openpilot.system.ui.widgets.scroller_tici import Scroller
 from openpilot.starpilot.ui.software_options import SoftwareOptions
-from openpilot.starpilot.ui.raylib import rl
 
 def time_ago(date: datetime.datetime | None) -> str:
   if not date:
@@ -41,14 +41,17 @@ def time_ago(date: datetime.datetime | None) -> str:
   return date.strftime("%a %b %d %Y")
 
 
-class DownloadStatusItem(ListItem):
-  def _handle_mouse_release(self, mouse_pos):
-    button = self.get_right_item_rect(self.rect)
-    button.x += button.width - BUTTON_WIDTH
-    button.width = BUTTON_WIDTH
-    if not rl.check_collision_point_rec(rl.Vector2(mouse_pos.x, mouse_pos.y), button):
-      self._set_description_visible(not self.description_visible)
+class UpdateActions(DualButtonAction):
+  value = ''
 
+  def get_width_hint(self):
+    return 1000
+
+  def set_value(self, value):
+    self.value = value
+
+
+class DownloadStatusItem(ListItem):
   def _update_state(self):
     super()._update_state()
     if self.description_visible:
@@ -61,8 +64,8 @@ class SoftwareLayout(Widget):
 
     self._onroad_label = ListItem(lambda: tr("Updates are only downloaded while the car is off."), action_item=None)
     self._auto_updates_toggle = toggle_item(
-      lambda: tr("Automatically Download Updates"),
-      lambda: tr("Download and install while parked. Restarts automatically when ready."),
+      lambda: tr("Automatic Updates"),
+      lambda: tr("Download and install while parked. Restarts automatically."),
       initial_state=automatic_downloads(ui_state.params) is True, callback=self._on_auto_updates_toggle,
       enabled=ui_state.is_offroad,
     )
@@ -72,11 +75,13 @@ class SoftwareLayout(Widget):
     self._conflict_btn = button_item(lambda: tr("Back up conflicting files"), lambda: tr("UPDATE ANYWAY"),
                                      callback=lambda: self._confirm_direct_update("update-anyway"))
     self._rollback_btn = button_item(lambda: tr("Restore previous version"), lambda: tr("RESTORE"), callback=lambda: self._confirm_direct_update("rollback"))
-    self._version_item = self._check_btn = ListItem(
-      lambda: tr("Current Version"), action_item=ButtonAction(lambda: tr("Check for updates"), width=440),
-      callback=lambda: self._on_download_update('check'))
-    self._download_btn = DownloadStatusItem(lambda: tr("Download"), action_item=ButtonAction(lambda: tr("DOWNLOAD")),
-                                            callback=lambda: self._on_download_update('download'))
+    self._version_item = text_item(lambda: tr("Current Version"), "")
+    actions = UpdateActions(lambda: tr("Check for updates"), lambda: tr("UPDATE"),
+                            left_callback=lambda: self._on_download_update('check'),
+                            right_callback=lambda: self._on_download_update('download'))
+    actions.left_button.set_button_style(ButtonStyle.LIST_ACTION)
+    actions.right_button.set_button_style(ButtonStyle.LIST_ACTION)
+    self._download_btn = DownloadStatusItem(lambda: tr("Update"), action_item=actions)
     self._restart_btn = button_item(lambda: tr('Restart device'), lambda: tr('RESTART'), callback=self._options.restart)
     # Branch switcher
     self._branch_btn = button_item(lambda: tr("Target Branch"), lambda: tr("SELECT"), callback=self._on_select_branch)
@@ -126,7 +131,7 @@ class SoftwareLayout(Widget):
     # Update current version and release notes
     current_desc = home_description(ui_state.params.get("UpdaterCurrentDescription") or "")
     current_release_notes = (ui_state.params.get("UpdaterCurrentReleaseNotes") or b"").decode("utf-8", "replace")
-    self._version_item.action_item.set_value(current_desc)
+    self._version_item.action_item.set_text(current_desc)
     self._version_item.set_description(self._direct_update.metadata_detail or current_release_notes)
     operations = self._direct_update.operations
     automatic = operations.get('automaticDownloads')
@@ -134,9 +139,8 @@ class SoftwareLayout(Widget):
     self._auto_updates_toggle.action_item.set_enabled(self._direct_update.available('preferences'))
     self._download_btn.set_visible(ui_state.is_offroad())
     action = 'download' if self._direct_update.download_available else 'check'
-    self._check_btn.set_visible(True)
-    self._check_btn.action_item.set_enabled(self._direct_update.available('check'))
-    self._download_btn.action_item.set_enabled(self._direct_update.available('download'))
+    self._download_btn.action_item.left_button.set_enabled(self._direct_update.available('check'))
+    self._download_btn.action_item.right_button.set_enabled(self._direct_update.available('download'))
     updater = (self._direct_update.status or {}).get('updater', {})
     checked = updater.get('lastCheckedAt') or updater.get('lastSuccessAt')
     checked = datetime.datetime.fromisoformat(checked) if checked else None

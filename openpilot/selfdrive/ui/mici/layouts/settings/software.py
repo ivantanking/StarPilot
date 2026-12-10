@@ -122,7 +122,7 @@ class DownloadUpdateButton(SoftwareActionButton):
 
   def __init__(self, owner):
     self.percent = None
-    super().__init__(owner, 'download update', lambda: owner.submit('download'),
+    super().__init__(owner, 'update', lambda: owner.submit('download'),
                      lambda: owner.available('download'), self.status_label)
 
   def status_label(self):
@@ -172,7 +172,7 @@ class SoftwareLayoutMici(NavScroller):
       DirectUpdateButton(direct_update, "update-anyway"),
       DirectUpdateButton(direct_update, "rollback"),
       TargetBranchButton(direct_update),
-      SoftwarePreferenceToggle(direct_update, 'download updates automatically', 'automaticDownloads', options.automatic_downloads),
+      SoftwarePreferenceToggle(direct_update, 'automatic updates', 'automaticDownloads', options.automatic_downloads),
       SoftwareActionButton(direct_update, 'restart device', options.restart, lambda: direct_update.available('restart')),
       uninstall_openpilot_btn,
     ])

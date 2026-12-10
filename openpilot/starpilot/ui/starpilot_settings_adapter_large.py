@@ -140,6 +140,7 @@ class StarPilotSettingsAdapterLarge(Widget):
       elif isinstance(action, TextAction):
         value, enabled = action.text, False
       elif isinstance(action, DualButtonAction):
+        value = getattr(action, 'value', '')
         buttons = tuple((_resolve_value(button._label._text), button.enabled) for button in (
           action.left_button, action.right_button) if button.is_visible)
       elif isinstance(action, MultipleButtonAction):

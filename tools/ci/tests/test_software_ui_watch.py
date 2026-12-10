@@ -68,6 +68,7 @@ def test_watch_reloads_python_without_rebuilding_and_preserves_the_root(tmp_path
   assert runtime.sync.call_count == 2
   runtime.prepare.assert_called_once()
   runtime.build.assert_called_once()
+  assert runtime.private_ipc.call_count == 2
   assert launch.call_args_list[0].args == launch.call_args_list[1].args
   assert str(args.root) in launch.call_args.args[0]
   stop.assert_any_call(first, timeout=35)
