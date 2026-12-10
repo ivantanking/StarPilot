@@ -197,12 +197,12 @@ class BitmapFonts:
       filename = {"ja": "NotoSansCJKjp-Regular.otf", "ko": "NotoSansCJKkr-Regular.otf",
                   "zh-CHS": "NotoSansCJKsc-Regular.otf", "zh-CHT": "NotoSansCJKtc-Regular.otf",
                   "th": "NotoSansThai-Regular.ttf"}.get(language, "Inter-Regular.ttf")
-      directory = Path(__file__).parents[3] / "selfdrive/assets/fonts"
+      directory = Path(__file__).parents[2] / "selfdrive/assets/fonts"
       chars = set(map(chr, range(32, 127))) | set(text) | (self._language_chars if language in fonts else set())
-      pass
+      chars.update(TRANSLATIONS_DIR.joinpath(f"app_{language}.po").read_text(encoding="utf-8"))
       points = sorted(map(ord, chars))
       glyphs = np.array(points, dtype=np.int32)
-      font = rl.load_font_ex(str(directory / filename), 48, glyphs, len(points))
+      font = rl.load_font_ex(str(directory / filename), 64, glyphs, len(points))
       if not _is_valid_font(font, rl.get_font_default().texture.id):
         raise RuntimeError(f"Unable to load language font {filename}")
       if fonts and (rl.is_window_ready() or self._headless_context):
