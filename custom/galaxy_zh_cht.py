@@ -1,4 +1,4 @@
-# Galaxy 全站繁體中文完整字典（已保護動態變數並包含有無句號版本）
+# Galaxy 全站繁體中文完整字典
 EXTRA_ZH_CHT = {
   "(AAWireless or Motorola MA1): choose Wireless adapter above, put the adapter in pairing mode and pair it here Your car doesn’t need to be paired.": "（AAWireless 或 Motorola MA1）：選擇上面的無線適配器，將適配器置於配對模式並在此處配對 您的汽車不需要配對。",
   "(AAWireless or Motorola MA1): choose Wireless adapter above, put the adapter in pairing mode and pair it here Your car doesn’t need to be paired. Adapter names often look like AndroidAuto-XXXX.": "（AAWireless 或 Motorola MA1）：選擇上面的無線適配器，將適配器置於配對模式並在此處配對 您的汽車不需要配對。適配器名稱通常看起來像 AndroidAuto-XXXX。",
@@ -1533,6 +1533,7 @@ EXTRA_ZH_CHT = {
   "Invalid process in sample": "範例中的進程無效",
   "Invalid saved value": "保存的值無效",
   "Invalid session state": "無效的連線階段狀態",
+  "Invalid settings mode": "設定模式無效",
   "Invalid settings page": "設定頁面無效",
   "Invalid value selection": "選擇的值無效",
   "Invalid widget art": "小部件藝術無效",
@@ -3039,6 +3040,7 @@ EXTRA_ZH_CHT = {
   "Settings are unavailable": "設定不可用",
   "Settings could not connect. Reconnecting automatically…": "設定無法連接。自動重新連線...",
   "Settings mode": "設定模式",
+  "Settings mode could not be saved": "設定模式無法儲存",
   "Settings sections": "設定部分",
   "Settings unavailable": "設定不可用",
   "Setup": "設定",
