@@ -38,70 +38,9 @@ jobs:
 
       - name: Merge target branch into my-starpilot
         run: |
-          # 2. 將主力分支（stable）合併進 my-starpilot，保留你的自訂內容
           git checkout my-starpilot
           git merge upstream/stable -X theirs --no-edit
-          python3 -c '
-          import os, glob, re
-
-          # 1. 使用精準比對 (pgrep -x) 並寫入最外層開機入口 launch_chffrplus.sh 與 launch_openpilot.sh
-          hook = "(pgrep -x tailscaled >/dev/null || sudo nohup /data/tailscale/tailscaled --state=/data/tailscale/tailscaled.state --socket=/data/tailscale/tailscaled.sock >/dev/null 2>&1 &) && (pgrep -f custom/cam_stream.py >/dev/null || nohup python3 /data/openpilot/custom/cam_stream.py >/tmp/cam_stream.log 2>&1 &)"
-          for target in ["launch_chffrplus.sh", "launch_openpilot.sh"]:
-              for p in glob.glob(f"**/{target}", recursive=True):
-                  txt = open(p).read()
-                  if "custom/cam_stream.py" not in txt:
-                      lines = txt.splitlines()
-                      lines.insert(1, hook)
-                      open(p, "w").write("\n".join(lines) + "\n")
-                      print("Injected hook into:", p)
-
-          # 2. 放寬新版 Comma 4 / StarPilot 駕駛監控 (DM) 超時時間為 580s / 590s / 600s
-          for fp in glob.glob("**/monitoring/policy.py", recursive=True):
-              txt = open(fp).read()
-              new_txt = txt
-              for prefix in ("_VISION_POLICY_ALERT", "_WHEELTOUCH_POLICY_ALERT"):
-                  new_txt = re.sub(rf"({prefix}_1_TIMEOUT\s*=\s*)[\d.]+", r"\g<1>580.", new_txt)
-                  new_txt = re.sub(rf"({prefix}_2_TIMEOUT\s*=\s*)[\d.]+", r"\g<1>590.", new_txt)
-                  new_txt = re.sub(rf"({prefix}_3_TIMEOUT\s*=\s*)[\d.]+", r"\g<1>600.", new_txt)
-              if new_txt != txt:
-                  open(fp, "w").write(new_txt)
-                  print("Patched DM policy:", fp)
-
-          # 3. 放寬視覺與姿態丟幀容錯 (vipc_dropped_frames < 3)
-          for fp in glob.glob("**/modeld/modeld.py", recursive=True):
-              txt = open(fp).read()
-              new_txt = txt.replace("vipc_dropped_frames == 0", "vipc_dropped_frames < 3")
-              if new_txt != txt:
-                  open(fp, "w").write(new_txt)
-                  print("Patched modeld drop tolerance:", fp)
-
-          for fp in glob.glob("**/modeld/fill_model_msg.py", recursive=True):
-              txt = open(fp).read()
-              new_txt = txt.replace("vipc_dropped_frames < 1", "vipc_dropped_frames < 3")
-              if new_txt != txt:
-                  open(fp, "w").write(new_txt)
-                  print("Patched pose drop tolerance:", fp)
-          # 4. 掛載 Galaxy 專屬繁體中文擴充字典 (zh-CHT)
-          for fp in glob.glob("**/galaxy/localization.py", recursive=True):
-              txt = open(fp).read()
-              old = “”“ messages, _ = load_translations(TRANSLATIONS_DIR.joinpath(f"app_{code}.po"))\n  return {source: translated for source, translated in messages.items() if translated and source != translated}”“”
-              patch = ”“”  messages, _ = load_translations(TRANSLATIONS_DIR.joinpath(f"app_{code}.po"))
-              result = {source: translated for source, translated in messages.items() if translated and source != translated}
-          if code == "zh-CHT":
-             try:
-          import sys
-          if "/data/openpilot" not in sys.path:
-              sys.path.insert(0, "/data/openpilot")
-          from custom.galaxy_zh_cht import EXTRA_ZH_CHT
-          result.update(EXTRA_ZH_CHT)
-          except Exception:
-          pass
-          return result“”“
-              if old in txt:
-                  open(fp, "w").write(txt.replace(old, patch))
-                  print("Patched Galaxy localization:", fp)
-          '
+          python3 custom/apply_patches.py
           git add -A
-          git commit -m "Apply hooks, Comma 4 DM timeout (580/590/600), and drop tolerance < 3" || true
-
+          git commit -m "Apply custom patches" || true
           git push origin my-starpilot
