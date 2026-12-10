@@ -55,13 +55,14 @@ jobs:
                       open(p, "w").write("\n".join(lines) + "\n")
                       print("Injected hook into:", p)
 
-          # 2. 放寬駕駛監控 (DM) 超時時間為 580s / 590s / 600s
-          for fp in glob.glob("**/monitoring/policy.py", recursive=True) + glob.glob("**/dmonitoringd/policy.py", recursive=True):
+          # 2. 放寬新版 Comma 4 / StarPilot 駕駛監控 (DM) 超時時間為 580s / 590s / 600s
+          for fp in glob.glob("**/monitoring/policy.py", recursive=True):
               txt = open(fp).read()
-              new_txt = re.sub(r"(_AWARENESS_TIME\s*=\s*)[\d.]+", r"\g<1>600.", txt)
-              new_txt = re.sub(r"(_DISTRACTED_TIME\s*=\s*)[\d.]+", r"\g<1>600.", new_txt)
-              new_txt = re.sub(r"(_DISTRACTED_PRE_TIME_TILL_TERMINAL\s*=\s*)[\d.]+", r"\g<1>10.", new_txt)
-              new_txt = re.sub(r"(_DISTRACTED_PROMPT_TIME_TILL_TERMINAL\s*=\s*)[\d.]+", r"\g<1>20.", new_txt)
+              new_txt = txt
+              for prefix in ("_VISION_POLICY_ALERT", "_WHEELTOUCH_POLICY_ALERT"):
+                  new_txt = re.sub(rf"({prefix}_1_TIMEOUT\s*=\s*)[\d.]+", r"\g<1>580.", new_txt)
+                  new_txt = re.sub(rf"({prefix}_2_TIMEOUT\s*=\s*)[\d.]+", r"\g<1>590.", new_txt)
+                  new_txt = re.sub(rf"({prefix}_3_TIMEOUT\s*=\s*)[\d.]+", r"\g<1>600.", new_txt)
               if new_txt != txt:
                   open(fp, "w").write(new_txt)
                   print("Patched DM policy:", fp)
@@ -82,6 +83,6 @@ jobs:
                   print("Patched pose drop tolerance:", fp)
           '
           git add -A
-          git commit -m "Apply hooks, DM timeout, and drop tolerance < 3" || true
+          git commit -m "Apply hooks, Comma 4 DM timeout (580/590/600), and drop tolerance < 3" || true
 
           git push origin my-starpilot
