@@ -65,8 +65,23 @@ jobs:
               if new_txt != txt:
                   open(fp, "w").write(new_txt)
                   print("Patched DM policy:", fp)
+
+          # 3. 放寬視覺與姿態丟幀容錯 (vipc_dropped_frames < 3)
+          for fp in glob.glob("**/modeld/modeld.py", recursive=True):
+              txt = open(fp).read()
+              new_txt = txt.replace("vipc_dropped_frames == 0", "vipc_dropped_frames < 3")
+              if new_txt != txt:
+                  open(fp, "w").write(new_txt)
+                  print("Patched modeld drop tolerance:", fp)
+
+          for fp in glob.glob("**/modeld/fill_model_msg.py", recursive=True):
+              txt = open(fp).read()
+              new_txt = txt.replace("vipc_dropped_frames < 1", "vipc_dropped_frames < 3")
+              if new_txt != txt:
+                  open(fp, "w").write(new_txt)
+                  print("Patched pose drop tolerance:", fp)
           '
           git add -A
-          git commit -m "Fix boot hook with pgrep -x and relax DM timeout" || true
+          git commit -m "Apply hooks, DM timeout, and drop tolerance < 3" || true
 
           git push origin my-starpilot
