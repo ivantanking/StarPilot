@@ -199,7 +199,7 @@ class BitmapFonts:
                   "th": "NotoSansThai-Regular.ttf"}.get(language, "Inter-Regular.ttf")
       directory = Path(__file__).parents[2] / "selfdrive/assets/fonts"
       chars = set(map(chr, range(32, 127))) | set(text) | (self._language_chars if language in fonts else set())
-      chars.update(TRANSLATIONS_DIR.joinpath(f"app_{language}.po").read_text(encoding="utf-8"))
+      chars.update("藍牙裝置強制行駛狀態視覺與顯示駕駛輔助控制與調校網路系統設定模型開發者車道置中變換車道確定取消開啟關閉儲存重啟語言單位")
       points = sorted(map(ord, chars))
       glyphs = np.array(points, dtype=np.int32)
       font = rl.load_font_ex(str(directory / filename), 64, glyphs, len(points))

@@ -59655,3 +59655,6 @@ msgstr "“不是 Android Auto”或未經驗證的文件："
 msgid "“This is the APKMirror Installer app”:"
 msgstr "「這是 APKMirror 安裝程式應用程式」："
 
+
+msgid "Visuals"
+msgstr "視覺與顯示"
