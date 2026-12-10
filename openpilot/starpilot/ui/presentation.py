@@ -197,7 +197,7 @@ class BitmapFonts:
       filename = {"ja": "NotoSansCJKjp-Regular.otf", "ko": "NotoSansCJKkr-Regular.otf",
                   "zh-CHS": "NotoSansCJKsc-Regular.otf", "zh-CHT": "NotoSansCJKtc-Regular.otf",
                   "th": "NotoSansThai-Regular.ttf"}.get(language, "Inter-Regular.ttf")
-      directory = Path(__file__).parents[2] / "selfdrive/assets/fonts"
+      directory = Path(__file__).parents[3] / "selfdrive/assets/fonts"
       chars = set(map(chr, range(32, 127))) | set(text) | (self._language_chars if language in fonts else set())
       chars.update("藍牙裝置強制行駛狀態視覺與顯示駕駛輔助控制與調校網路系統設定模型開發者車道置中變換車道確定取消開啟關閉儲存重啟語言單位")
       points = sorted(map(ord, chars))
