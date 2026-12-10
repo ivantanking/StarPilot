@@ -1,4 +1,4 @@
-# Galaxy 全站繁體中文完整字典 (自動生成 + 術語校正)
+# Galaxy 全站繁體中文完整字典 (含所有設定標題與長句說明)
 EXTRA_ZH_CHT = {
   "Active": "使用中",
   "Active Big": "主大模型 (Big)",
