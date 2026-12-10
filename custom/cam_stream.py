@@ -1,3 +1,4 @@
+cat << 'EOF' > /data/openpilot/custom/cam_stream.py
 import sys, os, time, subprocess, io, threading, urllib.parse
 import numpy as np
 from PIL import Image
@@ -24,9 +25,9 @@ def make_lut(g, k):
     return np.array([min(255, int(((i / 255.0) ** g) * 255 * k)) for i in range(256)], dtype=np.uint8)
 
 LUTS = {
-    "0": make_lut(0.80, 1.05),
-    "1": make_lut(0.65, 1.35),
-    "2": make_lut(0.55, 1.65),
+    "0": None,
+    "1": make_lut(0.70, 1.35),
+    "2": make_lut(0.58, 1.65),
     "3": make_lut(0.45, 2.00),
 }
 
@@ -125,7 +126,7 @@ def touch_cam():
             sleep_timer = threading.Timer(sleep_sec + 1.0, sleep_cam)
             sleep_timer.start()
 
-def grab_jpg(cam="road", lv="2", full=False):
+def grab_jpg(cam="road", lv="0", full=False):
     touch_cam()
     c = VisionIpcClient("camerad", STREAMS.get(cam, STREAMS["road"]), True)
     for _ in range(15):
@@ -145,30 +146,40 @@ def grab_jpg(cam="road", lv="2", full=False):
         return None
     w, h, s = buf.width, buf.height, buf.stride
     d = np.frombuffer(buf.data, dtype=np.uint8)
-    st = 1 if full else 2
     if len(d) >= h * s * 3:
-        rgb = d[:h * s * 3].reshape((h, s, 3))[:h:st, :w:st, :]
+        rgb = d[:h * s * 3].reshape((h, s, 3))[:h, :w, :]
     else:
-        y = d[:h * s].reshape((h, s))[:h:st, :w:st].astype(np.float32)
-        uv = d[h * s:h * s + (h // 2) * s].reshape((h // 2, s))[:(h // 2):st, :w:st]
-        u = np.repeat(np.repeat(uv[:, 0::2], 2, axis=0), 2, axis=1)[:y.shape[0], :y.shape[1]].astype(np.float32) - 128.0
-        v = np.repeat(np.repeat(uv[:, 1::2], 2, axis=0), 2, axis=1)[:y.shape[0], :y.shape[1]].astype(np.float32) - 128.0
+        y = d[:h * s].reshape((h, s))[:h, :w].astype(np.float32)
+        uv_offset = getattr(buf, "uv_offset", None)
+        if not uv_offset or uv_offset <= 0:
+            uv_offset = len(d) - (h // 2) * s
+        uv = d[uv_offset : uv_offset + (h // 2) * s].reshape((h // 2, s))[:(h // 2), :w]
+        u = np.repeat(np.repeat(uv[:, 0::2], 2, axis=0), 2, axis=1)[:h, :w].astype(np.float32) - 128.0
+        v = np.repeat(np.repeat(uv[:, 1::2], 2, axis=0), 2, axis=1)[:h, :w].astype(np.float32) - 128.0
         rgb = np.dstack((
             np.clip(y + 1.402 * v, 0, 255),
             np.clip(y - 0.344136 * u - 0.714136 * v, 0, 255),
             np.clip(y + 1.772 * u, 0, 255),
         )).astype(np.uint8)
-    img = Image.fromarray(LUTS.get(lv, LUTS["2"])[rgb], "RGB")
+    lut = LUTS.get(lv)
+    if lut is not None:
+        rgb = lut[rgb]
+    img = Image.fromarray(rgb, "RGB")
+    if not full and w > 960:
+        nh = int(h * (960.0 / w))
+        img = img.resize((960, nh), Image.Resampling.BILINEAR)
     o = io.BytesIO()
-    img.save(o, format="JPEG", quality=92 if full else 65)
+    img.save(o, format="JPEG", quality=94 if full else 80)
     return o.getvalue()
+EOF
+cat << 'EOF' >> /data/openpilot/custom/cam_stream.py
 
 HTML = '''<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>C4</title>
 <style>body{margin:0;background:#000;color:#fff;font-family:sans-serif;display:flex;flex-direction:column;height:100vh}.bar{display:flex;flex-wrap:wrap;justify-content:center;align-items:center;gap:5px;padding:7px;background:#111}button,select{background:#2c2c2e;color:#fff;border:0;padding:7px 9px;border-radius:8px;font-size:13px}button.a{background:#0a84ff;font-weight:bold}button.g{background:#30d158;color:#000;font-weight:bold}button.s{background:#ff9f0a;color:#000;font-weight:bold}#bat{padding:5px 7px;font-size:13px;font-weight:bold}#msg{position:fixed;top:60px;left:50%;transform:translateX(-50%);background:#30d158;color:#000;padding:8px 16px;border-radius:20px;font-weight:bold;display:none;z-index:99}#th{position:fixed;bottom:14px;left:14px;width:110px;border:2px solid #30d158;border-radius:8px;display:none;z-index:99}.v{flex:1;display:flex;justify-content:center;align-items:center;overflow:hidden}img#cam{max-width:100%;max-height:100%}</style></head>
 <body><div id="msg"></div><img id="th"/><div class="bar"><button id="road" class="a" onclick="sw(this.id)">標準</button><button id="wide" onclick="sw(this.id)">廣角</button><button id="driver" onclick="sw(this.id)">車內</button><button class="s" onclick="snap()">📸 截圖</button><span id="bat">🔋 --V</span><button style="background:#636366" onclick="pw(this,'reboot','🔄 重啟')">🔄 重啟</button><button style="background:#ff453a" onclick="pw(this,'poweroff','⏻ 關機')">⏻ 關機</button></div>
-<div class="bar"><button id="g0" onclick="sg(0)">正常</button><button id="g1" onclick="sg(1)">1.35x</button><button id="g2" class="g" onclick="sg(2)">1.65x</button><button id="g3" onclick="sg(3)">2.0x</button><select id="fps" onchange="sf(this.value)"><option value="2000">0.5幀</option><option value="1000" selected>1幀/秒</option><option value="500">2幀/秒</option><option value="250">4幀/秒</option></select><select id="slp" onchange="ss(this.value)"><option value="5">休眠5s</option><option value="10">休眠10s</option><option value="30">休眠30s</option><option value="60">休眠60s</option></select><select id="lv" onchange="slv(this.value)"><option value="0">低壓:關</option><option value="11.2">11.2V</option><option value="11.4">11.4V</option><option value="11.6">11.6V</option><option value="11.8">11.8V</option></select></div>
+<div class="bar"><button id="g0" class="g" onclick="sg(0)">正常</button><button id="g1" onclick="sg(1)">1.35x</button><button id="g2" onclick="sg(2)">1.65x</button><button id="g3" onclick="sg(3)">2.0x</button><select id="fps" onchange="sf(this.value)"><option value="2000">0.5幀</option><option value="1000" selected>1幀/秒</option><option value="500">2幀/秒</option><option value="250">4幀/秒</option></select><select id="slp" onchange="ss(this.value)"><option value="5">休眠5s</option><option value="10" selected>休眠10s</option><option value="30">休眠30s</option><option value="60">休眠60s</option></select><select id="lv" onchange="slv(this.value)"><option value="0">低壓:關</option><option value="11.2">11.2V</option><option value="11.4" selected>11.4V</option><option value="11.6">11.6V</option><option value="11.8">11.8V</option></select></div>
 <div class="v"><img id="cam"/></div><script>
-var c="road",g=2,ms=1000,tm={},busy=0;
+var c="road",g=0,ms=1000,tm={},busy=0;
 function tip(t){var m=document.getElementById("msg");m.innerText=t;m.style.display="block";setTimeout(function(){m.style.display="none"},2500)}
 function tick(){if(busy)return;busy=1;var i=new Image();i.onload=function(){document.getElementById("cam").src=i.src;busy=0;setTimeout(tick,ms)};i.onerror=function(){busy=0;setTimeout(tick,1500)};i.src="/frame.jpg?cam="+c+"&gain="+g+"&t="+Date.now()}
 function sw(t){c=t;["road","wide","driver"].forEach(function(k){document.getElementById(k).className=(k===t?"a":"")})}
@@ -223,7 +234,7 @@ class H(BaseHTTPRequestHandler):
             self.end_headers()
             subprocess.Popen(["sudo", p.path[1:]])
         elif p.path == "/frame.jpg":
-            f = grab_jpg(qs.get("cam", ["road"])[0], qs.get("gain", ["2"])[0], False)
+            f = grab_jpg(qs.get("cam", ["road"])[0], qs.get("gain", ["0"])[0], False)
             if not f:
                 self.send_error(503)
                 return
@@ -234,7 +245,7 @@ class H(BaseHTTPRequestHandler):
             self.wfile.write(f)
         elif p.path == "/snap.json":
             cam = qs.get("cam", ["road"])[0]
-            f = grab_jpg(cam, qs.get("gain", ["2"])[0], True)
+            f = grab_jpg(cam, qs.get("gain", ["0"])[0], True)
             self.send_response(200)
             self.send_header("Content-type", "application/json")
             self.end_headers()
@@ -259,4 +270,9 @@ class H(BaseHTTPRequestHandler):
 if __name__ == "__main__":
     threading.Thread(target=v_loop, daemon=True).start()
     ThreadedHTTPServer(("0.0.0.0", 8088), H).serve_forever()
+EOF
+pkill -f custom/cam_stream.py || true
+nohup python3 /data/openpilot/custom/cam_stream.py >/tmp/cam_stream.log 2>&1 &
+sleep 1 && pgrep -af cam_stream
+
 
