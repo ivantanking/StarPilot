@@ -858,3 +858,6 @@ msgstr "配對連線"
 msgid "Galaxy"
 msgstr "Galaxy"
 
+
+msgid "Driving\nControls"
+msgstr "駕駛控制"
