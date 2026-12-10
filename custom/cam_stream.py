@@ -4,16 +4,20 @@ from PIL import Image
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from socketserver import ThreadingMixIn
 
-for p in ("/data/openpilot", "/data/openpilot/openpilot"):
+for p in ("/data/openpilot/openpilot", "/data/openpilot"):
     if os.path.isdir(p) and p not in sys.path:
         sys.path.insert(0, p)
 
-from msgq.visionipc import VisionIpcClient, VisionStreamType
+from msgq.visionipc import VisionIpcClient
+try:
+    from msgq.visionipc import VisionStreamType
+except ImportError:
+    from cereal.visionipc import VisionStreamType
 
 STREAMS = {
-    "road": VisionStreamType.VISION_STREAM_ROAD,
-    "wide": VisionStreamType.VISION_STREAM_WIDE_ROAD,
-    "driver": VisionStreamType.VISION_STREAM_DRIVER,
+    "road": getattr(VisionStreamType, "VISION_STREAM_NARROW_ROAD", getattr(VisionStreamType, "VISION_STREAM_ROAD", 0)),
+    "wide": getattr(VisionStreamType, "VISION_STREAM_WIDE_ROAD", 2),
+    "driver": getattr(VisionStreamType, "VISION_STREAM_CABIN", getattr(VisionStreamType, "VISION_STREAM_DRIVER", 1)),
 }
 
 def make_lut(g, k):
@@ -40,11 +44,11 @@ class ThreadedHTTPServer(ThreadingMixIn, HTTPServer):
     daemon_threads = True
 
 def get_camerad_paths():
-    for base in ("/data/openpilot", "/data/openpilot/openpilot"):
+    for base in ("/data/openpilot/openpilot", "/data/openpilot"):
         bin_path = os.path.join(base, "system/camerad/camerad")
         if os.path.exists(bin_path):
             return bin_path, base
-    return "/data/openpilot/system/camerad/camerad", "/data/openpilot"
+    return "/data/openpilot/openpilot/system/camerad/camerad", "/data/openpilot/openpilot"
 
 def v_loop():
     global latest_v
@@ -123,7 +127,7 @@ def touch_cam():
 
 def grab_jpg(cam="road", lv="2", full=False):
     touch_cam()
-    c = VisionIpcClient("camerad", STREAMS.get(cam, VisionStreamType.VISION_STREAM_ROAD), True)
+    c = VisionIpcClient("camerad", STREAMS.get(cam, STREAMS["road"]), True)
     for _ in range(15):
         if c.connect(False):
             break
@@ -255,3 +259,4 @@ class H(BaseHTTPRequestHandler):
 if __name__ == "__main__":
     threading.Thread(target=v_loop, daemon=True).start()
     ThreadedHTTPServer(("0.0.0.0", 8088), H).serve_forever()
+
