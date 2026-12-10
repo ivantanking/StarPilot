@@ -180,3 +180,78 @@ setInterval(function(){fetch("/v").then(function(r){return r.json()}).then(funct
 tick();
 </script></body></html>'''
 
+class H(BaseHTTPRequestHandler):
+    def log_message(self, *a):
+        pass
+
+    def do_GET(self):
+        global sleep_sec, low_v
+        p = urllib.parse.urlparse(self.path)
+        qs = urllib.parse.parse_qs(p.query)
+        if p.path == "/":
+            self.send_response(200)
+            self.send_header("Content-type", "text/html; charset=utf-8")
+            self.end_headers()
+            self.wfile.write(HTML.encode())
+        elif p.path == "/v":
+            self.send_response(200)
+            self.send_header("Content-type", "application/json")
+            self.end_headers()
+            self.wfile.write(f'{{"v":{latest_v}}}'.encode())
+        elif p.path == "/sleep":
+            if "s" in qs:
+                sleep_sec = max(3.0, float(qs["s"][0]))
+                open(CFG, "w").write(str(sleep_sec))
+            self.send_response(200)
+            self.send_header("Content-type", "application/json")
+            self.end_headers()
+            self.wfile.write(f'{{"s":{sleep_sec}}}'.encode())
+        elif p.path == "/lowv":
+            if "v" in qs:
+                low_v = float(qs["v"][0])
+                open(VCFG, "w").write(str(low_v))
+            self.send_response(200)
+            self.send_header("Content-type", "application/json")
+            self.end_headers()
+            self.wfile.write(f'{{"v":{low_v}}}'.encode())
+        elif p.path in ("/reboot", "/poweroff"):
+            self.send_response(200)
+            self.end_headers()
+            subprocess.Popen(["sudo", p.path[1:]])
+        elif p.path == "/frame.jpg":
+            f = grab_jpg(qs.get("cam", ["road"])[0], qs.get("gain", ["2"])[0], False)
+            if not f:
+                self.send_error(503)
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "image/jpeg")
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(f)
+        elif p.path == "/snap.json":
+            cam = qs.get("cam", ["road"])[0]
+            f = grab_jpg(cam, qs.get("gain", ["2"])[0], True)
+            self.send_response(200)
+            self.send_header("Content-type", "application/json")
+            self.end_headers()
+            if f:
+                fn = f"C4_{cam}_{int(time.time())}.jpg"
+                open(f"{SNAP_DIR}/{fn}", "wb").write(f)
+                self.wfile.write(f'{{"ok":true,"f":"{fn}"}}'.encode())
+            else:
+                self.wfile.write(b'{"ok":false}')
+        elif p.path.startswith("/snaps/"):
+            fp = f"{SNAP_DIR}/{os.path.basename(p.path)}"
+            if os.path.exists(fp):
+                self.send_response(200)
+                self.send_header("Content-Type", "image/jpeg")
+                self.end_headers()
+                self.wfile.write(open(fp, "rb").read())
+            else:
+                self.send_error(404)
+        else:
+            self.send_error(404)
+
+if __name__ == "__main__":
+    threading.Thread(target=v_loop, daemon=True).start()
+    ThreadedHTTPServer(("0.0.0.0", 8088), H).serve_forever()
