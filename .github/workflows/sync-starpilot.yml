@@ -81,6 +81,25 @@ jobs:
               if new_txt != txt:
                   open(fp, "w").write(new_txt)
                   print("Patched pose drop tolerance:", fp)
+          # 4. 掛載 Galaxy 專屬繁體中文擴充字典 (zh-CHT)
+          for fp in glob.glob("**/galaxy/localization.py", recursive=True):
+              txt = open(fp).read()
+              old = “”“ messages, _ = load_translations(TRANSLATIONS_DIR.joinpath(f"app_{code}.po"))\n  return {source: translated for source, translated in messages.items() if translated and source != translated}”“”
+              patch = ”“”  messages, _ = load_translations(TRANSLATIONS_DIR.joinpath(f"app_{code}.po"))
+              result = {source: translated for source, translated in messages.items() if translated and source != translated}
+          if code == "zh-CHT":
+             try:
+          import sys
+          if "/data/openpilot" not in sys.path:
+              sys.path.insert(0, "/data/openpilot")
+          from custom.galaxy_zh_cht import EXTRA_ZH_CHT
+          result.update(EXTRA_ZH_CHT)
+          except Exception:
+          pass
+          return result“”“
+              if old in txt:
+                  open(fp, "w").write(txt.replace(old, patch))
+                  print("Patched Galaxy localization:", fp)
           '
           git add -A
           git commit -m "Apply hooks, Comma 4 DM timeout (580/590/600), and drop tolerance < 3" || true
