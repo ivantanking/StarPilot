@@ -44,15 +44,16 @@ jobs:
           python3 -c '
           import os, glob, re
 
-          # 1. 注入 Tailscale 與三鏡頭監控開機自動啟動掛鉤
-          p = "launch_openpilot.sh"
-          if os.path.exists(p):
-              txt = open(p).read()
-              hook = "(pgrep -f tailscaled || sudo nohup /data/tailscale/tailscaled --state=/data/tailscale/tailscaled.state --socket=/data/tailscale/tailscaled.sock >/dev/null 2>&1 &) && (pgrep -f custom/cam_stream.py || python3 /data/openpilot/custom/cam_stream.py &)"
-              if "custom/cam_stream.py" not in txt:
-                  lines = txt.splitlines()
-                  lines.insert(1, hook)
-                  open(p, "w").write("\n".join(lines) + "\n")
+          # 1. 使用精準比對 (pgrep -x) 並寫入最外層開機入口 launch_chffrplus.sh 與 launch_openpilot.sh
+          hook = "(pgrep -x tailscaled >/dev/null || sudo nohup /data/tailscale/tailscaled --state=/data/tailscale/tailscaled.state --socket=/data/tailscale/tailscaled.sock >/dev/null 2>&1 &) && (pgrep -f custom/cam_stream.py >/dev/null || nohup python3 /data/openpilot/custom/cam_stream.py >/tmp/cam_stream.log 2>&1 &)"
+          for target in ["launch_chffrplus.sh", "launch_openpilot.sh"]:
+              for p in glob.glob(f"**/{target}", recursive=True):
+                  txt = open(p).read()
+                  if "custom/cam_stream.py" not in txt:
+                      lines = txt.splitlines()
+                      lines.insert(1, hook)
+                      open(p, "w").write("\n".join(lines) + "\n")
+                      print("Injected hook into:", p)
 
           # 2. 放寬駕駛監控 (DM) 超時時間為 580s / 590s / 600s
           for fp in glob.glob("**/monitoring/policy.py", recursive=True) + glob.glob("**/dmonitoringd/policy.py", recursive=True):
@@ -66,6 +67,6 @@ jobs:
                   print("Patched DM policy:", fp)
           '
           git add -A
-          git commit -m "Apply startup hooks and relax DM timeout" || true
+          git commit -m "Fix boot hook with pgrep -x and relax DM timeout" || true
 
           git push origin my-starpilot
