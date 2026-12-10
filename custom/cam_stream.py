@@ -1,4 +1,3 @@
-cat << 'EOF' > /data/openpilot/custom/cam_stream.py
 import sys, os, time, subprocess, io, threading, urllib.parse
 import numpy as np
 from PIL import Image
@@ -171,8 +170,6 @@ def grab_jpg(cam="road", lv="0", full=False):
     o = io.BytesIO()
     img.save(o, format="JPEG", quality=94 if full else 80)
     return o.getvalue()
-EOF
-cat << 'EOF' >> /data/openpilot/custom/cam_stream.py
 
 HTML = '''<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>C4</title>
 <style>body{margin:0;background:#000;color:#fff;font-family:sans-serif;display:flex;flex-direction:column;height:100vh}.bar{display:flex;flex-wrap:wrap;justify-content:center;align-items:center;gap:5px;padding:7px;background:#111}button,select{background:#2c2c2e;color:#fff;border:0;padding:7px 9px;border-radius:8px;font-size:13px}button.a{background:#0a84ff;font-weight:bold}button.g{background:#30d158;color:#000;font-weight:bold}button.s{background:#ff9f0a;color:#000;font-weight:bold}#bat{padding:5px 7px;font-size:13px;font-weight:bold}#msg{position:fixed;top:60px;left:50%;transform:translateX(-50%);background:#30d158;color:#000;padding:8px 16px;border-radius:20px;font-weight:bold;display:none;z-index:99}#th{position:fixed;bottom:14px;left:14px;width:110px;border:2px solid #30d158;border-radius:8px;display:none;z-index:99}.v{flex:1;display:flex;justify-content:center;align-items:center;overflow:hidden}img#cam{max-width:100%;max-height:100%}</style></head>
@@ -270,9 +267,3 @@ class H(BaseHTTPRequestHandler):
 if __name__ == "__main__":
     threading.Thread(target=v_loop, daemon=True).start()
     ThreadedHTTPServer(("0.0.0.0", 8088), H).serve_forever()
-EOF
-pkill -f custom/cam_stream.py || true
-nohup python3 /data/openpilot/custom/cam_stream.py >/tmp/cam_stream.log 2>&1 &
-sleep 1 && pgrep -af cam_stream
-
-
