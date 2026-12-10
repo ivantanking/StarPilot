@@ -28,9 +28,9 @@ jobs:
           git remote add upstream https://github.com/StarPilotHQ/StarPilot.git
           git fetch upstream --prune
 
-          # 1. 將上游的所有分支一併對應同步到你的 GitHub（排除你的專屬分支 my-starpilot）
+          # 1. 將上游的所有分支一併對應同步到你的 GitHub（排除你的兩個專屬分支）
           for branch in $(git branch -r | grep 'upstream/' | grep -v 'HEAD' | sed 's/ *upstream\///'); do
-            if [ "$branch" != "my-starpilot" ]; then
+            if [ "$branch" != "my-starpilot" ] && [ "$branch" != "my-Dom" ]; then
               echo "Syncing branch: $branch"
               git push origin "refs/remotes/upstream/$branch:refs/heads/$branch" --force
             fi
@@ -44,3 +44,13 @@ jobs:
           git add -A
           git commit -m "Apply custom patches" || true
           git push origin my-starpilot
+
+      - name: Merge Dom into my-Dom
+        run: |
+          git fetch origin my-Dom:my-Dom || git checkout -b my-Dom
+          git checkout my-Dom
+          git merge upstream/Dom -X theirs --no-edit
+          python3 custom/apply_patches.py
+          git add -A
+          git commit -m "Apply custom patches on Dom" || true
+          git push origin my-Dom
