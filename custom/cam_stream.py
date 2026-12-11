@@ -34,9 +34,10 @@ SNAP_DIR = "/data/media/0/snaps"
 os.makedirs(SNAP_DIR, exist_ok=True)
 os.makedirs("/data/tailscale", exist_ok=True)
 
-CFG, VCFG = "/data/tailscale/sleep_sec.txt", "/data/tailscale/low_v.txt"
+CFG, VCFG, SCFG = "/data/tailscale/sleep_sec.txt", "/data/tailscale/low_v.txt", "/data/tailscale/sentry_sens.txt"
 sleep_sec = float(open(CFG).read().strip()) if os.path.exists(CFG) else 10.0
 low_v = float(open(VCFG).read().strip()) if os.path.exists(VCFG) else 11.4
+sentry_sens = float(open(SCFG).read().strip()) if os.path.exists(SCFG) else 0.20
 lock = threading.Lock()
 spawned_proc, sleep_timer, latest_v, last_req = None, None, 0.0, 0.0
 
@@ -174,7 +175,7 @@ def grab_jpg(cam="road", lv="0", full=False):
 HTML = '''<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>C4</title>
 <style>body{margin:0;background:#000;color:#fff;font-family:sans-serif;display:flex;flex-direction:column;height:100vh}.bar{display:flex;flex-wrap:wrap;justify-content:center;align-items:center;gap:5px;padding:7px;background:#111}button,select{background:#2c2c2e;color:#fff;border:0;padding:7px 9px;border-radius:8px;font-size:13px}button.a{background:#0a84ff;font-weight:bold}button.g{background:#30d158;color:#000;font-weight:bold}button.s{background:#ff9f0a;color:#000;font-weight:bold}#bat{padding:5px 7px;font-size:13px;font-weight:bold}#msg{position:fixed;top:60px;left:50%;transform:translateX(-50%);background:#30d158;color:#000;padding:8px 16px;border-radius:20px;font-weight:bold;display:none;z-index:99}#th{position:fixed;bottom:14px;left:14px;width:110px;border:2px solid #30d158;border-radius:8px;display:none;z-index:99}.v{flex:1;display:flex;justify-content:center;align-items:center;overflow:hidden}img#cam{max-width:100%;max-height:100%}</style></head>
 <body><div id="msg"></div><img id="th"/><div class="bar"><button id="road" class="a" onclick="sw(this.id)">標準</button><button id="wide" onclick="sw(this.id)">廣角</button><button id="driver" onclick="sw(this.id)">車內</button><button class="s" onclick="snap()">📸 截圖</button><span id="bat">🔋 --V</span><button style="background:#636366" onclick="pw(this,'reboot','🔄 重啟')">🔄 重啟</button><button style="background:#ff453a" onclick="pw(this,'poweroff','⏻ 關機')">⏻ 關機</button></div>
-<div class="bar"><button id="g0" class="g" onclick="sg(0)">正常</button><button id="g1" onclick="sg(1)">1.35x</button><button id="g2" onclick="sg(2)">1.65x</button><button id="g3" onclick="sg(3)">2.0x</button><select id="fps" onchange="sf(this.value)"><option value="2000">0.5幀</option><option value="1000" selected>1幀/秒</option><option value="500">2幀/秒</option><option value="250">4幀/秒</option></select><select id="slp" onchange="ss(this.value)"><option value="5">休眠5s</option><option value="10" selected>休眠10s</option><option value="30">休眠30s</option><option value="60">休眠60s</option></select><select id="lv" onchange="slv(this.value)"><option value="0">低壓:關</option><option value="11.2">11.2V</option><option value="11.4" selected>11.4V</option><option value="11.6">11.6V</option><option value="11.8">11.8V</option></select></div>
+<div class="bar"><button id="g0" class="g" onclick="sg(0)">正常</button><button id="g1" onclick="sg(1)">1.35x</button><button id="g2" onclick="sg(2)">1.65x</button><button id="g3" onclick="sg(3)">2.0x</button><select id="fps" onchange="sf(this.value)"><option value="2000">0.5幀</option><option value="1000" selected>1幀/秒</option><option value="500">2幀/秒</option><option value="250">4幀/秒</option></select><select id="slp" onchange="ss(this.value)"><option value="5">休眠5s</option><option value="10" selected>休眠10s</option><option value="30">休眠30s</option><option value="60">休眠60s</option></select><select id="lv" onchange="slv(this.value)"><option value="0">低壓:關</option><option value="11.2">11.2V</option><option value="11.4" selected>11.4V</option><option value="11.6">11.6V</option><option value="11.8">11.8V</option></select><select id="sn" onchange="ssn(this.value)"><option value="0">哨兵:關</option><option value="0.12">極靈敏0.12</option><option value="0.2" selected>標準0.20</option><option value="0.3">較低0.30</option><option value="0.45">最低0.45</option></select></div>
 <div class="v"><img id="cam"/></div><script>
 var c="road",g=0,ms=1000,tm={},busy=0;
 function tip(t){var m=document.getElementById("msg");m.innerText=t;m.style.display="block";setTimeout(function(){m.style.display="none"},2500)}
@@ -184,10 +185,12 @@ function sg(l){g=l;[0,1,2,3].forEach(function(k){document.getElementById("g"+k).
 function sf(v){ms=parseInt(v)}
 function ss(v){fetch("/sleep?s="+v)}
 function slv(v){fetch("/lowv?v="+v)}
+function ssn(v){fetch("/sens?v="+v);tip(v==="0"?"🛑 停車哨兵已關閉":"🛡️ 哨兵靈敏度設為 "+v)}
 function snap(){tip("⏳ 儲存截圖中...");fetch("/snap.json?cam="+c+"&gain="+g+"&t="+Date.now()).then(function(r){return r.json()}).then(function(d){if(d.ok){var t=document.getElementById("th");t.src="/snaps/"+d.f;t.style.display="block";tip("✅ 已存C4！長按左下預覽圖可存相簿")}else tip("❌ 截圖失敗")})}
 function pw(b,m,o){if(b.dataset.ok!=="1"){b.dataset.ok="1";b.innerText="確定"+o+"?";tm[m]=setTimeout(function(){b.dataset.ok="0";b.innerText=o},3500);return}clearTimeout(tm[m]);b.dataset.ok="0";b.innerText="執行中...";fetch("/"+m)}
 fetch("/sleep").then(function(r){return r.json()}).then(function(d){document.getElementById("slp").value=String(Math.round(d.s))});
 fetch("/lowv").then(function(r){return r.json()}).then(function(d){document.getElementById("lv").value=d.v===0?"0":d.v.toFixed(1)});
+fetch("/sens").then(function(r){return r.json()}).then(function(d){document.getElementById("sn").value=d.v===0?"0":String(d.v)});
 setInterval(function(){fetch("/v").then(function(r){return r.json()}).then(function(d){var b=document.getElementById("bat");if(d.v>1){b.innerText="🔋 "+d.v.toFixed(2)+"V";b.style.color=d.v>=11.8?"#30d158":(d.v>=11.5?"#ff9f0a":"#ff453a")}})},3000);
 tick();
 </script></body></html>'''
@@ -197,7 +200,7 @@ class H(BaseHTTPRequestHandler):
         pass
 
     def do_GET(self):
-        global sleep_sec, low_v
+        global sleep_sec, low_v, sentry_sens
         p = urllib.parse.urlparse(self.path)
         qs = urllib.parse.parse_qs(p.query)
         if p.path == "/":
@@ -226,6 +229,14 @@ class H(BaseHTTPRequestHandler):
             self.send_header("Content-type", "application/json")
             self.end_headers()
             self.wfile.write(f'{{"v":{low_v}}}'.encode())
+        elif p.path == "/sens":
+            if "v" in qs:
+                sentry_sens = float(qs["v"][0])
+                open(SCFG, "w").write(str(sentry_sens))
+            self.send_response(200)
+            self.send_header("Content-type", "application/json")
+            self.end_headers()
+            self.wfile.write(f'{{"v":{sentry_sens}}}'.encode())
         elif p.path in ("/reboot", "/poweroff"):
             self.send_response(200)
             self.end_headers()
