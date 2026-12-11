@@ -7,13 +7,14 @@ import requests
 import numpy as np
 import cv2
 import cereal.messaging as messaging
-from cereal.visionipc import VisionIpcClient, VisionStreamType
+from msgq.visionipc import VisionIpcClient
+from cereal.visionipc import VisionStreamType
 
 # ================= 推播與哨兵參數設定 =================
 PUSH_METHOD = "ntfy"                    # 選擇推播方式: "ntfy" 或 "telegram"
 
 # [選項 A] ntfy.sh 設定 (推薦：免申請 API，手機裝 ntfy App 訂閱即可)
-NTFY_TOPIC = "ivan_es300h_sentry_9988"  # 請務必改成你專屬的私密頻道名稱
+NTFY_TOPIC = "ivan_es300h_sentry_9988"  # 請確認與你手機 App 訂閱的頻道名稱一致
 
 # [選項 B] Telegram Bot 設定 (若 PUSH_METHOD 設為 "telegram" 時使用)
 TG_BOT_TOKEN = "你的_BOT_TOKEN"
@@ -21,6 +22,7 @@ TG_CHAT_ID = "你的_CHAT_ID"
 
 # 靈敏度與保護參數
 ACCEL_THRESHOLD = 0.20                  # 震動靈敏度閾值 (m/s^2)，越小越靈敏
+ARM_DELAY_SECONDS = 30                  # 熄火後延遲幾秒才進入警戒 (過濾下車關門震動)
 COOLDOWN_SECONDS = 60                   # 每次警報冷卻時間 (秒)，避免連續洗版
 LOW_VOLTAGE_MV = 12000                  # 低電壓關機保護閾值 (12.0V = 12000mV)
 SNAPSHOT_DIR = "/data/media/0/sentry"   # 觸發時本地備份照片的資料夾
@@ -33,18 +35,13 @@ def is_camerad_running():
     res = subprocess.run(["pgrep", "-f", "camerad"], stdout=subprocess.PIPE)
     return res.returncode == 0
 
-def capture_camera_frame(stream_type=VisionStreamType.VISION_STREAM_ROAD):
-    """
-    截取 Comma 4 鏡頭畫面並儲存為 JPG
-    預設抓取前向主鏡頭 (VISION_STREAM_ROAD)
-    若需抓車內鏡頭可改為 VisionStreamType.VISION_STREAM_DRIVER
-    """
+def capture_camera_frame(stream_type=VisionStreamType.VISION_STREAM_WIDE_ROAD):
+    """截取 Comma 4 前向廣角鏡頭畫面並儲存為 JPG"""
     temp_proc = None
     try:
-        # 若熄火後 camerad 已休眠，暫時喚醒它 2.5 秒以取得畫面
         if not is_camerad_running():
             temp_proc = subprocess.Popen(
-                ["/data/openpilot/system/camerad/camerad"],
+                ["/data/openpilot/openpilot/system/camerad/camerad"],
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL
             )
@@ -55,7 +52,6 @@ def capture_camera_frame(stream_type=VisionStreamType.VISION_STREAM_ROAD):
             print("無法連線至 VisionIpcClient")
             return None
 
-        # 嘗試讀取最新一幀畫面 (最多重試 10 次)
         buf = None
         for _ in range(10):
             buf = client.recv(timeout_ms=200)
@@ -66,17 +62,13 @@ def capture_camera_frame(stream_type=VisionStreamType.VISION_STREAM_ROAD):
             print("讀取鏡頭影像逾時")
             return None
 
-        # 將 NV12 (YUV420) 原始數據轉換為標準 BGR 彩色圖片
         w, h = buf.width, buf.height
         stride = buf.stride
         yuv = np.frombuffer(buf.data, dtype=np.uint8)
-        
-        # 裁切 stride 對齊並轉為 BGR
         yuv_reshaped = yuv[:stride * h * 3 // 2].reshape((h * 3 // 2, stride))
         yuv_cropped = yuv_reshaped[:, :w]
         bgr = cv2.cvtColor(yuv_cropped, cv2.COLOR_YUV2BGR_NV12)
 
-        # 存檔備份 (檔名含時間戳記)
         timestamp = time.strftime("%Y%m%d_%H%M%S")
         img_path = os.path.join(SNAPSHOT_DIR, f"sentry_{timestamp}.jpg")
         cv2.imwrite(img_path, bgr, [int(cv2.IMWRITE_JPEG_QUALITY), 85])
@@ -86,7 +78,6 @@ def capture_camera_frame(stream_type=VisionStreamType.VISION_STREAM_ROAD):
         print(f"截圖發生錯誤: {e}")
         return None
     finally:
-        # 若剛剛是為了拍照才臨時啟動 camerad，拍完立刻關閉以節省電瓶電力
         if temp_proc is not None:
             temp_proc.terminate()
             try:
@@ -98,10 +89,11 @@ def send_alert_with_photo(title, message, img_path=None, priority="high"):
     """發送文字與照片推播至手機"""
     try:
         if PUSH_METHOD == "ntfy":
+            ntfy_url = "https://ntfy.sh" + "/" + NTFY_TOPIC
             if img_path and os.path.exists(img_path):
                 with open(img_path, "rb") as f:
                     requests.put(
-                        f"https://ntfy.sh{NTFY_TOPIC}",
+                        ntfy_url,
                         data=f,
                         headers={
                             "Title": title.encode("utf-8"),
@@ -109,15 +101,15 @@ def send_alert_with_photo(title, message, img_path=None, priority="high"):
                             "Filename": os.path.basename(img_path),
                             "Priority": priority,
                             "Tags": "rotating_light,car"
-                       },
+                        },
                         timeout=15
                     )
             else:
                 requests.post(
-                    f"https://ntfy.sh{NTFY_TOPIC}",
-                    data=message.encode('utf-8'),
+                    ntfy_url,
+                    data=message.encode("utf-8"),
                     headers={
-                        "Title": title.encode('utf-8'),
+                        "Title": title.encode("utf-8"),
                         "Priority": priority,
                         "Tags": "rotating_light,car"
                     },
@@ -126,7 +118,7 @@ def send_alert_with_photo(title, message, img_path=None, priority="high"):
 
         elif PUSH_METHOD == "telegram":
             if img_path and os.path.exists(img_path):
-                url = f"https://api.telegram.org/bot{TG_BOT_TOKEN}/sendPhoto"
+                url = "https://telegram.org" + "/bot" + TG_BOT_TOKEN + "/sendPhoto"
                 with open(img_path, "rb") as f:
                     requests.post(
                         url,
@@ -135,7 +127,7 @@ def send_alert_with_photo(title, message, img_path=None, priority="high"):
                         timeout=15
                     )
             else:
-                url = f"https://api.telegram.org/bot{TG_BOT_TOKEN}/sendMessage"
+                url = "https://telegram.org" + "/bot" + TG_BOT_TOKEN + "/sendMessage"
                 requests.post(
                     url,
                     data={"chat_id": TG_CHAT_ID, "text": f"🚨 {title}\n\n{message}"},
@@ -146,9 +138,9 @@ def send_alert_with_photo(title, message, img_path=None, priority="high"):
         print(f"推播發送失敗: {e}")
 
 def handle_vibration_event(delta, voltage_mv):
-    """在獨立執行緒中處理拍照與推播，避免阻塞主迴圈的 IMU 監聽"""
+    """在獨立執行緒中處理拍照與推播"""
     print("正在截取現場畫面...")
-    img_path = capture_camera_frame(VisionStreamType.VISION_STREAM_ROAD)
+    img_path = capture_camera_frame(VisionStreamType.VISION_STREAM_WIDE_ROAD)
     
     msg = (
         f"偵測到異常車身震動！\n"
@@ -164,13 +156,15 @@ def main():
     base_x, base_y, base_z = None, None, None
     last_alert_time = 0
     low_volt_count = 0
+    last_ignition_on_time = time.time()  # 記錄最後一次紅火開啟時間（啟動時預設緩衝30秒）
+    is_armed = False
 
-    print("啟動 Comma 4 停車哨兵監測（含自動截圖推播）...")
+    print("啟動 Comma 4 停車哨兵監測（含30秒下車緩衝、截圖推播與電瓶保護）...")
 
     while True:
-        sm.update(100)  # 100ms 輪詢
+        sm.update(100)
+        now = time.time()
 
-        # 1. 檢查點火狀態與 12V 電瓶電壓
         ignition = False
         voltage_mv = 14000
         if sm.updated['pandaStates'] and len(sm['pandaStates']) > 0:
@@ -178,10 +172,16 @@ def main():
             ignition = ps.ignitionLine
             voltage_mv = ps.voltage
 
-            # 僅在熄火狀態下執行低電壓保護
+            if ignition:
+                last_ignition_on_time = now
+                if is_armed:
+                    is_armed = False
+                    print("[哨兵解除] 偵測到車輛啟動，退出停車警戒模式")
+
+            # 僅在熄火且接車用電瓶 (> 8.0V) 低於 12.0V 時執行關機保護
             if not ignition and 8000 < voltage_mv < LOW_VOLTAGE_MV:
                 low_volt_count += 1
-                if low_volt_count >= 100:  # 連續約 10 秒低於 12.0V
+                if low_volt_count >= 100:
                     send_alert_with_photo(
                         "ES300h 電瓶低電壓保護",
                         f"目前電瓶電壓僅 {voltage_mv/1000:.2f}V，為保護油電小電瓶，Comma 4 即將自動關機。",
@@ -193,13 +193,17 @@ def main():
             else:
                 low_volt_count = 0
 
-        # 2. 處理加速度計 (IMU) 震動偵測
+        # 判斷是否已熄火超過 ARM_DELAY_SECONDS (30秒)，正式進入警戒
+        armed_now = (not ignition) and ((now - last_ignition_on_time) >= ARM_DELAY_SECONDS)
+        if armed_now and not is_armed:
+            is_armed = True
+            print(f"[哨兵啟動] 已熄火滿 {ARM_DELAY_SECONDS} 秒，正式進入停車震動警戒！")
+
         if sm.updated['accelerometer']:
             acc = sm['accelerometer'].acceleration.v
             if len(acc) == 3:
                 x, y, z = acc[0], acc[1], acc[2]
                 
-                # 低通濾波動態追蹤靜止基準線
                 if base_x is None:
                     base_x, base_y, base_z = x, y, z
                 else:
@@ -209,13 +213,11 @@ def main():
 
                 delta = math.sqrt((x - base_x)**2 + (y - base_y)**2 + (z - base_z)**2)
 
-                # 僅在熄火狀態 (ignition == False) 觸發哨兵警報
-                if not ignition and delta > ACCEL_THRESHOLD:
-                    now = time.time()
+                # 僅在「已正式進入警戒 (is_armed == True)」時才觸發警報
+                if is_armed and delta > ACCEL_THRESHOLD:
                     if now - last_alert_time > COOLDOWN_SECONDS:
                         last_alert_time = now
                         print(f"[警報觸發] 震動強度: {delta:.3f} m/s²")
-                        # 使用背景執行緒執行拍照與網路上傳，不卡住主程式
                         threading.Thread(
                             target=handle_vibration_event,
                             args=(delta, voltage_mv),
