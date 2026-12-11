@@ -26,23 +26,13 @@ ACCEL_THRESHOLD = 0.20                  # 震動靈敏度閾值 (m/s^2)，越小
 ARM_DELAY_SECONDS = 30                  # 熄火後延遲幾秒才進入警戒 (過濾下車關門震動)
 RECORD_SECONDS = 15                     # 觸發震動後錄影秒數 (建議 10 ~ 20 秒)
 COOLDOWN_SECONDS = 60                   # 每次警報冷卻時間 (秒)，避免連續洗版
-LOW_VOLTAGE_MV = 12000                  # 低電壓關機保護閾值 (12.0V = 12000mV)
+LOW_VOLTAGE_MV = 11400                  # 預設低電壓保護閾值 (優先同步三鏡頭網頁 low_v.txt 設定)
 SNAPSHOT_DIR = "/data/media/0/sentry"   # 觸發時本地備份照片與影片的資料夾
 MAX_SAVED_FILES = 60                    # 最多保留幾個舊檔 (自動循環刪除最舊檔案)
 # ======================================================
 
 os.makedirs(SNAPSHOT_DIR, exist_ok=True)
 custom_sensord_proc = None
-
-def cleanup_old_files():
-    """自動清理過舊的照片與影片，避免佔滿儲存空間"""
-    try:
-        files = sorted(glob.glob(os.path.join(SNAPSHOT_DIR, "sentry_*")), key=os.path.getmtime)
-        while len(files) > MAX_SAVED_FILES:
-            oldest = files.pop(0)
-            os.remove(oldest)
-    except Exception as e:
-        print(f"清理舊檔案失敗: {e}")
 
 def get_low_voltage_mv():
     """直接同步三鏡頭監看網頁 (/data/tailscale/low_v.txt) 的低電壓保護設定"""
@@ -55,8 +45,18 @@ def get_low_voltage_mv():
             return int(val * 1000)
     except Exception:
         pass
-    return LOW_VOLTAGE_MV  # 若尚未在網頁設定過，預設使用 11.4V (11400mV)
-  
+    return LOW_VOLTAGE_MV
+
+def cleanup_old_files():
+    """自動清理過舊的照片與影片，避免佔滿儲存空間"""
+    try:
+        files = sorted(glob.glob(os.path.join(SNAPSHOT_DIR, "sentry_*")), key=os.path.getmtime)
+        while len(files) > MAX_SAVED_FILES:
+            oldest = files.pop(0)
+            os.remove(oldest)
+    except Exception as e:
+        print(f"清理舊檔案失敗: {e}")
+
 def ensure_sensord_running():
     """僅在停車警戒模式下，確保 sensord.py 在背景運行以提供 IMU 震動數據"""
     global custom_sensord_proc
@@ -252,7 +252,7 @@ def capture_photo_and_record_video(delta, voltage_mv, stream_type=VisionStreamTy
                 temp_proc.kill()
 
 def main():
-    # 1. 在程式一啟動時，先寫入 DisablePowerDown = 1，防止官方電源管理搶先自動關機
+    # 寫入 DisablePowerDown = 1，防止官方電源管理在熄火5分鐘後搶先自動關機
     try:
         os.makedirs("/data/params/d", exist_ok=True)
         with open("/data/params/d/DisablePowerDown", "w") as f:
@@ -260,7 +260,7 @@ def main():
     except Exception as e:
         print(f"設定 DisablePowerDown 失敗: {e}")
 
-        sm = messaging.SubMaster(['accelerometer', 'pandaStates'])
+    sm = messaging.SubMaster(['accelerometer', 'pandaStates'])
     
     base_x, base_y, base_z = None, None, None
     last_alert_time = 0
@@ -269,11 +269,9 @@ def main():
     last_sensord_check = 0
     is_armed = False
 
-    # 移到迴圈外部初始化，確保記憶最新一次讀到的真實電壓與點火狀態
     ignition = False
     voltage_mv = 14000
-
-    print(f"啟動 Comma 4 停車哨兵監測（無衝突 IMU 釋放 + {RECORD_SECONDS}秒錄影推播）...")
+    print(f"啟動 Comma 4 停車哨兵監測（同步網頁電壓 {get_low_voltage_mv()/1000:.1f}V + {RECORD_SECONDS}秒錄影推播）...")
 
     while True:
         sm.update(100)
@@ -291,12 +289,14 @@ def main():
                     stop_custom_sensord()
                     print("[哨兵解除] 偵測到車輛啟動，退出停車警戒模式")
 
-            if not ignition and 8000 < voltage_mv < LOW_VOLTAGE_MV:
+            # 動態讀取三鏡頭網頁的 low_v.txt 設定 (若設為 0 則代表關閉低壓保護)
+            cutoff_mv = get_low_voltage_mv()
+            if not ignition and cutoff_mv > 0 and 8000 < voltage_mv < cutoff_mv:
                 low_volt_count += 1
-                if low_volt_count >= 100:
+                if low_volt_count >= 300:  # 連續 30 秒低於網頁設定電壓才關機
                     send_media_alert(
                         "ES300h 電瓶低電壓保護",
-                        f"目前電瓶電壓僅 {voltage_mv/1000:.2f}V，為保護油電小電瓶，Comma 4 即將自動關機。",
+                        f"目前電瓶電壓僅 {voltage_mv/1000:.2f}V（低於設定值 {cutoff_mv/1000:.1f}V），為保護油電小電瓶，Comma 4 即將自動關機。",
                         priority="urgent"
                     )
                     time.sleep(3)
@@ -310,7 +310,6 @@ def main():
             is_armed = True
             print(f"[哨兵啟動] 已熄火滿 {ARM_DELAY_SECONDS} 秒，正式進入停車震動警戒！")
 
-        # 僅在「已正式進入停車警戒 (is_armed == True)」時，才檢查並喚醒 sensord.py
         if is_armed and (now - last_sensord_check > 5.0):
             last_sensord_check = now
             ensure_sensord_running()
