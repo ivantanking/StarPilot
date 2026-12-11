@@ -1,6 +1,7 @@
 import time
 import math
 import os
+import glob
 import subprocess
 import threading
 import requests
@@ -20,15 +21,27 @@ NTFY_TOPIC = "ivan_es300h_sentry_9988"  # 請確認與你手機 App 訂閱的頻
 TG_BOT_TOKEN = "你的_BOT_TOKEN"
 TG_CHAT_ID = "你的_CHAT_ID"
 
-# 靈敏度與保護參數
+# 靈敏度、錄影與保護參數
 ACCEL_THRESHOLD = 0.20                  # 震動靈敏度閾值 (m/s^2)，越小越靈敏
 ARM_DELAY_SECONDS = 30                  # 熄火後延遲幾秒才進入警戒 (過濾下車關門震動)
+RECORD_SECONDS = 15                     # 觸發震動後錄影秒數 (建議 10 ~ 20 秒)
 COOLDOWN_SECONDS = 60                   # 每次警報冷卻時間 (秒)，避免連續洗版
 LOW_VOLTAGE_MV = 12000                  # 低電壓關機保護閾值 (12.0V = 12000mV)
-SNAPSHOT_DIR = "/data/media/0/sentry"   # 觸發時本地備份照片的資料夾
+SNAPSHOT_DIR = "/data/media/0/sentry"   # 觸發時本地備份照片與影片的資料夾
+MAX_SAVED_FILES = 60                    # 最多保留幾個舊檔 (自動循環刪除最舊檔案)
 # ======================================================
 
 os.makedirs(SNAPSHOT_DIR, exist_ok=True)
+
+def cleanup_old_files():
+    """自動清理過舊的照片與影片，避免佔滿儲存空間"""
+    try:
+        files = sorted(glob.glob(os.path.join(SNAPSHOT_DIR, "sentry_*")), key=os.path.getmtime)
+        while len(files) > MAX_SAVED_FILES:
+            oldest = files.pop(0)
+            os.remove(oldest)
+    except Exception as e:
+        print(f"清理舊檔案失敗: {e}")
 
 def ensure_sensord_running():
     """確保 Offroad 休眠狀態下 sensord.py 依然在背景運行以提供 IMU 震動數據"""
@@ -46,74 +59,24 @@ def is_camerad_running():
     res = subprocess.run(["pgrep", "-f", "camerad"], stdout=subprocess.PIPE)
     return res.returncode == 0
 
-def capture_camera_frame(stream_type=VisionStreamType.VISION_STREAM_WIDE_ROAD):
-    """截取 Comma 4 前向廣角鏡頭畫面並儲存為 JPG"""
-    temp_proc = None
-    try:
-        if not is_camerad_running():
-            temp_proc = subprocess.Popen(
-                ["/data/openpilot/openpilot/system/camerad/camerad"],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL
-            )
-            time.sleep(2.5)
-
-        client = VisionIpcClient("camerad", stream_type, True)
-        if not client.connect(False):
-            print("無法連線至 VisionIpcClient")
-            return None
-
-        buf = None
-        for _ in range(10):
-            buf = client.recv(timeout_ms=200)
-            if buf is not None:
-                break
-
-        if buf is None:
-            print("讀取鏡頭影像逾時")
-            return None
-
-        w, h = buf.width, buf.height
-        stride = buf.stride
-        yuv = np.frombuffer(buf.data, dtype=np.uint8)
-        yuv_reshaped = yuv[:stride * h * 3 // 2].reshape((h * 3 // 2, stride))
-        yuv_cropped = yuv_reshaped[:, :w]
-        bgr = cv2.cvtColor(yuv_cropped, cv2.COLOR_YUV2BGR_NV12)
-
-        timestamp = time.strftime("%Y%m%d_%H%M%S")
-        img_path = os.path.join(SNAPSHOT_DIR, f"sentry_{timestamp}.jpg")
-        cv2.imwrite(img_path, bgr, [int(cv2.IMWRITE_JPEG_QUALITY), 85])
-        return img_path
-
-    except Exception as e:
-        print(f"截圖發生錯誤: {e}")
-        return None
-    finally:
-        if temp_proc is not None:
-            temp_proc.terminate()
-            try:
-                temp_proc.wait(timeout=2)
-            except subprocess.TimeoutExpired:
-                temp_proc.kill()
-
-def send_alert_with_photo(title, message, img_path=None, priority="high"):
-    """發送文字與照片推播至手機"""
+def send_media_alert(title, message, file_path=None, is_video=False, priority="high"):
+    """發送文字、照片或影片推播至手機"""
     try:
         if PUSH_METHOD == "ntfy":
             ntfy_url = "https://ntfy.sh" + "/" + NTFY_TOPIC
-            if img_path and os.path.exists(img_path):
-                with open(img_path, "rb") as f:
+            if file_path and os.path.exists(file_path):
+                with open(file_path, "rb") as f:
                     requests.put(
                         ntfy_url,
                         data=f,
                         headers={
                             "Title": title.encode("utf-8"),
                             "Message": message.replace("\n", " | ").encode("utf-8"),
-                            "Filename": os.path.basename(img_path),
+                            "Filename": os.path.basename(file_path),
                             "Priority": priority,
-                            "Tags": "rotating_light,car"
+                            "Tags": "movie_camera,car" if is_video else "rotating_light,car"
                         },
-                        timeout=15
+                        timeout=30
                     )
             else:
                 requests.post(
@@ -128,14 +91,16 @@ def send_alert_with_photo(title, message, img_path=None, priority="high"):
                 )
 
         elif PUSH_METHOD == "telegram":
-            if img_path and os.path.exists(img_path):
-                url = "https://telegram.org" + "/bot" + TG_BOT_TOKEN + "/sendPhoto"
-                with open(img_path, "rb") as f:
+            if file_path and os.path.exists(file_path):
+                endpoint = "sendVideo" if is_video else "sendPhoto"
+                field_name = "video" if is_video else "photo"
+                url = "https://telegram.org" + "/bot" + TG_BOT_TOKEN + "/" + endpoint
+                with open(file_path, "rb") as f:
                     requests.post(
                         url,
                         data={"chat_id": TG_CHAT_ID, "caption": f"🚨 {title}\n\n{message}"},
-                        files={"photo": f},
-                        timeout=15
+                        files={field_name: f},
+                        timeout=30
                     )
             else:
                 url = "https://telegram.org" + "/bot" + TG_BOT_TOKEN + "/sendMessage"
@@ -144,22 +109,110 @@ def send_alert_with_photo(title, message, img_path=None, priority="high"):
                     data={"chat_id": TG_CHAT_ID, "text": f"🚨 {title}\n\n{message}"},
                     timeout=10
                 )
-        print("手機推播發送成功！")
+        print(f"手機推播發送成功！({'影片' if is_video else '照片/文字'})")
     except Exception as e:
         print(f"推播發送失敗: {e}")
 
-def handle_vibration_event(delta, voltage_mv):
-    """在獨立執行緒中處理拍照與推播"""
-    print("正在截取現場畫面...")
-    img_path = capture_camera_frame(VisionStreamType.VISION_STREAM_WIDE_ROAD)
-    
-    msg = (
-        f"偵測到異常車身震動！\n"
-        f"震動強度: {delta:.3f} m/s²\n"
-        f"電瓶電壓: {voltage_mv/1000:.2f}V\n"
-        f"時間: {time.strftime('%Y-%m-%d %H:%M:%S')}"
-    )
-    send_alert_with_photo("ES300h 停車哨兵警報", msg, img_path=img_path, priority="urgent")
+def capture_photo_and_record_video(delta, voltage_mv, stream_type=VisionStreamType.VISION_STREAM_WIDE_ROAD):
+    """
+    1. 瞬間抓拍一張 JPG 並立刻推播（第一時間通知）
+    2. 持續錄製 RECORD_SECONDS 秒 MP4 影片，錄完後再推播影片檔
+    """
+    temp_proc = None
+    video_writer = None
+    try:
+        if not is_camerad_running():
+            temp_proc = subprocess.Popen(
+                ["/data/openpilot/openpilot/system/camerad/camerad"],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL
+            )
+            time.sleep(2.5)
+
+        client = VisionIpcClient("camerad", stream_type, True)
+        if not client.connect(False):
+            print("無法連線至 VisionIpcClient")
+            return
+
+        # 讀取第一幀用於即時拍照
+        first_buf = None
+        for _ in range(15):
+            first_buf = client.recv(timeout_ms=200)
+            if first_buf is not None:
+                break
+
+        if first_buf is None:
+            print("讀取鏡頭影像逾時")
+            return
+
+        w, h, stride = first_buf.width, first_buf.height, first_buf.stride
+        yuv = np.frombuffer(first_buf.data, dtype=np.uint8)
+        yuv_reshaped = yuv[:stride * h * 3 // 2].reshape((h * 3 // 2, stride))
+        bgr = cv2.cvtColor(yuv_reshaped[:, :w], cv2.COLOR_YUV2BGR_NV12)
+
+        timestamp = time.strftime("%Y%m%d_%H%M%S")
+        img_path = os.path.join(SNAPSHOT_DIR, f"sentry_{timestamp}.jpg")
+        cv2.imwrite(img_path, bgr, [int(cv2.IMWRITE_JPEG_QUALITY), 85])
+
+        # 第一步：立刻發送瞬間照片警報
+        msg_photo = (
+            f"偵測到異常車身震動！\n"
+            f"震動強度: {delta:.3f} m/s²\n"
+            f"電瓶電壓: {voltage_mv/1000:.2f}V\n"
+            f"時間: {time.strftime('%Y-%m-%d %H:%M:%S')}\n"
+            f"正在背景錄製 {RECORD_SECONDS} 秒現場影片..."
+        )
+        send_media_alert("ES300h 停車哨兵警報", msg_photo, file_path=img_path, is_video=False, priority="urgent")
+
+        # 第二步：開始錄製 MP4 影片 (縮放為寬 1280 兼顧清晰度與手機上傳速度)
+        out_w = 1280
+        out_h = int(h * (out_w / w))
+        # 確保高度為偶數以符合 mp4v/h264 編碼要求
+        if out_h % 2 != 0:
+            out_h += 1
+
+        video_path = os.path.join(SNAPSHOT_DIR, f"sentry_{timestamp}.mp4")
+        fourcc = cv2.VideoWriter_fourcc(*'mp4v')
+        fps = 15.0
+        video_writer = cv2.VideoWriter(video_path, fourcc, fps, (out_w, out_h))
+
+        print(f"開始錄製 {RECORD_SECONDS} 秒哨兵影片: {video_path}")
+        start_rec = time.time()
+        frame_interval = 1.0 / fps
+        last_write = 0
+
+        while time.time() - start_rec < RECORD_SECONDS:
+            buf = client.recv(timeout_ms=100)
+            if buf is not None:
+                now_t = time.time()
+                if now_t - last_write >= frame_interval:
+                    last_write = now_t
+                    yuv_f = np.frombuffer(buf.data, dtype=np.uint8)
+                    yuv_r = yuv_f[:stride * h * 3 // 2].reshape((h * 3 // 2, stride))
+                    bgr_f = cv2.cvtColor(yuv_r[:, :w], cv2.COLOR_YUV2BGR_NV12)
+                    resized = cv2.resize(bgr_f, (out_w, out_h))
+                    video_writer.write(resized)
+
+        video_writer.release()
+        video_writer = None
+        print("影片錄製完成，準備推播至手機...")
+
+        # 第三步：將錄好的 MP4 影片傳送至手機
+        msg_video = f"ES300h 現場錄影存證 ({RECORD_SECONDS}秒)\n時間: {time.strftime('%Y-%m-%d %H:%M:%S')}"
+        send_media_alert("ES300h 哨兵錄影存證", msg_video, file_path=video_path, is_video=True, priority="high")
+        cleanup_old_files()
+
+    except Exception as e:
+        print(f"拍照/錄影過程發生錯誤: {e}")
+    finally:
+        if video_writer is not None:
+            video_writer.release()
+        if temp_proc is not None:
+            temp_proc.terminate()
+            try:
+                temp_proc.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                temp_proc.kill()
 
 def main():
     sm = messaging.SubMaster(['accelerometer', 'pandaStates'])
@@ -167,17 +220,16 @@ def main():
     base_x, base_y, base_z = None, None, None
     last_alert_time = 0
     low_volt_count = 0
-    last_ignition_on_time = time.time()  # 記錄最後一次紅火開啟時間（啟動時預設緩衝30秒）
+    last_ignition_on_time = time.time()
     last_sensord_check = 0
     is_armed = False
 
-    print("啟動 Comma 4 停車哨兵監測（含自動喚醒 IMU、30秒下車緩衝與截圖推播）...")
+    print(f"啟動 Comma 4 停車哨兵監測（瞬間拍照 + {RECORD_SECONDS}秒錄影推播）...")
 
     while True:
         sm.update(100)
         now = time.time()
 
-        # 每 5 秒檢查一次 sensord.py 是否在運行（防止 Offroad 休眠後 IMU 斷訊）
         if now - last_sensord_check > 5.0:
             last_sensord_check = now
             ensure_sensord_running()
@@ -195,11 +247,10 @@ def main():
                     is_armed = False
                     print("[哨兵解除] 偵測到車輛啟動，退出停車警戒模式")
 
-            # 僅在熄火且接車用電瓶 (> 8.0V) 低於 12.0V 時執行關機保護
             if not ignition and 8000 < voltage_mv < LOW_VOLTAGE_MV:
                 low_volt_count += 1
                 if low_volt_count >= 100:
-                    send_alert_with_photo(
+                    send_media_alert(
                         "ES300h 電瓶低電壓保護",
                         f"目前電瓶電壓僅 {voltage_mv/1000:.2f}V，為保護油電小電瓶，Comma 4 即將自動關機。",
                         priority="urgent"
@@ -210,7 +261,9 @@ def main():
             else:
                 low_volt_count = 0
 
-        # 判斷是否已熄火超過 ARM_DELAY_SECONDS (30秒)，正式進入警戒
+        armed_now = (not ignition) and ((now - last_ignition_on_time) >= ARM_DELAY_SECONDS)
+        if armed_now and not is_armed:
+            is_armed = True
         armed_now = (not ignition) and ((now - last_ignition_on_time) >= ARM_DELAY_SECONDS)
         if armed_now and not is_armed:
             is_armed = True
@@ -230,16 +283,15 @@ def main():
 
                 delta = math.sqrt((x - base_x)**2 + (y - base_y)**2 + (z - base_z)**2)
 
-                # 僅在「已正式進入警戒 (is_armed == True)」時才觸發警報
                 if is_armed and delta > ACCEL_THRESHOLD:
                     if now - last_alert_time > COOLDOWN_SECONDS:
                         last_alert_time = now
                         print(f"[警報觸發] 震動強度: {delta:.3f} m/s²")
                         threading.Thread(
-                            target=handle_vibration_event,
+                            target=capture_photo_and_record_video,
                             args=(delta, voltage_mv),
                             daemon=True
                         ).start()
 
 if __name__ == "__main__":
-    main()
+    main()          
