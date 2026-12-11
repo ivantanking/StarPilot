@@ -7,7 +7,7 @@ import requests
 import numpy as np
 import cv2
 import cereal.messaging as messaging
-from msgq.visionipc import VisionIpcClient, VisionStreamType
+from cereal.visionipc import VisionIpcClient, VisionStreamType
 
 # ================= 推播與哨兵參數設定 =================
 PUSH_METHOD = "ntfy"                    # 選擇推播方式: "ntfy" 或 "telegram"
