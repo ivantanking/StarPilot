@@ -21,7 +21,8 @@ NTFY_TOPIC = "ivan_es300h_sentry_9988"  # 請確認與你手機 App 訂閱的頻
 TG_BOT_TOKEN = "你的_BOT_TOKEN"
 TG_CHAT_ID = "你的_CHAT_ID"
 
-# 靈敏度、錄影與保護參數
+# 靈敏度、雙鏡頭錄影與保護參數
+DUAL_CAM_MODE = True                    # True = 前廣角 + 車內雙鏡頭上下拼接; False = 僅前廣角鏡頭
 ACCEL_THRESHOLD = 0.20                  # 震動靈敏度閾值 (m/s^2)，越小越靈敏
 ARM_DELAY_SECONDS = 30                  # 熄火後延遲幾秒才進入警戒 (過濾下車關門震動)
 RECORD_SECONDS = 15                     # 觸發震動後錄影秒數 (建議 10 ~ 20 秒)
@@ -41,7 +42,7 @@ def get_low_voltage_mv():
         if os.path.exists(vcfg):
             val = float(open(vcfg).read().strip())
             if val <= 0:
-                return 0  # 網頁選擇「低壓:關」時，同步停用低電壓關機
+                return 0
             return int(val * 1000)
     except Exception:
         pass
@@ -101,6 +102,14 @@ def nv12_buf_to_bgr(buf):
     nv12_clean = np.vstack([y_plane, uv_plane])
     return cv2.cvtColor(nv12_clean, cv2.COLOR_YUV2BGR_NV12)
 
+def resize_to_width(bgr, target_w=960):
+    """等比例縮放影像至指定寬度，並確保高度為偶數"""
+    h, w = bgr.shape[:2]
+    target_h = int(h * (target_w / w))
+    if target_h % 2 != 0:
+        target_h += 1
+    return cv2.resize(bgr, (target_w, target_h))
+
 def send_media_alert(title, message, file_path=None, is_video=False, priority="high"):
     """發送文字、照片或影片推播至手機"""
     try:
@@ -155,10 +164,30 @@ def send_media_alert(title, message, file_path=None, is_video=False, priority="h
     except Exception as e:
         print(f"推播發送失敗: {e}")
 
-def capture_photo_and_record_video(delta, voltage_mv, stream_type=VisionStreamType.VISION_STREAM_WIDE_ROAD):
+def get_combined_frame(client_wide, client_cabin, target_w=960, last_cabin_img=None):
+    """讀取前廣角與車內畫面，並上下拼接成單張畫面"""
+    buf_w = client_wide.recv(timeout_ms=150)
+    if buf_w is None:
+        return None, last_cabin_img
+
+    img_wide = resize_to_width(nv12_buf_to_bgr(buf_w), target_w)
+
+    if not DUAL_CAM_MODE or client_cabin is None:
+        return img_wide, None
+
+    buf_c = client_cabin.recv(timeout_ms=50)
+    if buf_c is not None:
+        last_cabin_img = resize_to_width(nv12_buf_to_bgr(buf_c), target_w)
+
+    if last_cabin_img is not None:
+        combined = np.vstack([img_wide, last_cabin_img])
+        return combined, last_cabin_img
+    return img_wide, None
+
+def capture_photo_and_record_video(delta, voltage_mv):
     """
-    1. 瞬間抓拍一張 JPG 並立刻推播（第一時間通知）
-    2. 持續錄製 RECORD_SECONDS 秒 MP4 影片，錄完後再推播影片檔
+    1. 瞬間抓拍一張「前廣角 + 車內」雙鏡頭拼接 JPG 並立刻推播
+    2. 持續錄製 RECORD_SECONDS 秒雙鏡頭拼接 MP4 影片，錄完後再推播
     """
     temp_proc = None
     video_writer = None
@@ -171,32 +200,39 @@ def capture_photo_and_record_video(delta, voltage_mv, stream_type=VisionStreamTy
             )
             time.sleep(2.5)
 
-        client = VisionIpcClient("camerad", stream_type, True)
-        if not client.connect(False):
-            print("無法連線至 VisionIpcClient")
+        client_wide = VisionIpcClient("camerad", VisionStreamType.VISION_STREAM_WIDE_ROAD, True)
+        if not client_wide.connect(False):
+            print("無法連線至前廣角鏡頭 VisionIpcClient")
             return
 
-        # 讀取第一幀用於即時拍照
-        first_buf = None
-        for _ in range(15):
-            first_buf = client.recv(timeout_ms=200)
-            if first_buf is not None:
-                break
+        client_cabin = None
+        if DUAL_CAM_MODE:
+            client_cabin = VisionIpcClient("camerad", VisionStreamType.VISION_STREAM_CABIN, True)
+            if not client_cabin.connect(False):
+                print("車內鏡頭連線失敗，自動降級為單前鏡頭模式")
+                client_cabin = None
 
-        if first_buf is None:
+        # 讀取初始幀（重試直到成功取得雙鏡頭畫面）
+        target_w = 960
+        first_frame = None
+        last_cabin = None
+        for _ in range(20):
+            first_frame, last_cabin = get_combined_frame(client_wide, client_cabin, target_w, last_cabin)
+            if first_frame is not None and (client_cabin is None or last_cabin is not None):
+                break
+            time.sleep(0.05)
+
+        if first_frame is None:
             print("讀取鏡頭影像逾時")
             return
 
-        w, h = first_buf.width, first_buf.height
-        bgr = nv12_buf_to_bgr(first_buf)
-
         timestamp = time.strftime("%Y%m%d_%H%M%S")
         img_path = os.path.join(SNAPSHOT_DIR, f"sentry_{timestamp}.jpg")
-        cv2.imwrite(img_path, bgr, [int(cv2.IMWRITE_JPEG_QUALITY), 85])
+        cv2.imwrite(img_path, first_frame, [int(cv2.IMWRITE_JPEG_QUALITY), 85])
 
-        # 第一步：立刻發送瞬間照片警報
+        cam_desc = "前廣角 + 車內雙鏡" if last_cabin is not None else "前廣角單鏡"
         msg_photo = (
-            f"偵測到異常車身震動！\n"
+            f"偵測到異常車身震動！({cam_desc})\n"
             f"震動強度: {delta:.3f} m/s²\n"
             f"電瓶電壓: {voltage_mv/1000:.2f}V\n"
             f"時間: {time.strftime('%Y-%m-%d %H:%M:%S')}\n"
@@ -204,38 +240,39 @@ def capture_photo_and_record_video(delta, voltage_mv, stream_type=VisionStreamTy
         )
         send_media_alert("ES300h 停車哨兵警報", msg_photo, file_path=img_path, is_video=False, priority="urgent")
 
-        # 第二步：開始錄製 MP4 影片 (縮放為寬 1280 兼顧清晰度與手機上傳速度)
-        out_w = 1280
-        out_h = int(h * (out_w / w))
+        # 取得拼接後的最終解析度並建立 MP4 寫入器
+        out_h, out_w = first_frame.shape[:2]
         if out_h % 2 != 0:
             out_h += 1
+            first_frame = cv2.resize(first_frame, (out_w, out_h))
 
         video_path = os.path.join(SNAPSHOT_DIR, f"sentry_{timestamp}.mp4")
         fourcc = cv2.VideoWriter_fourcc(*'mp4v')
         fps = 15.0
         video_writer = cv2.VideoWriter(video_path, fourcc, fps, (out_w, out_h))
 
-        print(f"開始錄製 {RECORD_SECONDS} 秒哨兵影片: {video_path}")
+        print(f"開始錄製 {RECORD_SECONDS} 秒雙鏡頭哨兵影片 ({out_w}x{out_h}): {video_path}")
         start_rec = time.time()
         frame_interval = 1.0 / fps
         last_write = 0
 
         while time.time() - start_rec < RECORD_SECONDS:
-            buf = client.recv(timeout_ms=100)
-            if buf is not None:
-                now_t = time.time()
-                if now_t - last_write >= frame_interval:
+            now_t = time.time()
+            if now_t - last_write >= frame_interval:
+                frame, last_cabin = get_combined_frame(client_wide, client_cabin, target_w, last_cabin)
+                if frame is not None:
                     last_write = now_t
-                    bgr_f = nv12_buf_to_bgr(buf)
-                    resized = cv2.resize(bgr_f, (out_w, out_h))
-                    video_writer.write(resized)
+                    if frame.shape[0] != out_h or frame.shape[1] != out_w:
+                        frame = cv2.resize(frame, (out_w, out_h))
+                    video_writer.write(frame)
+            else:
+                time.sleep(0.01)
 
         video_writer.release()
         video_writer = None
-        print("影片錄製完成，準備推播至手機...")
+        print("雙鏡頭影片錄製完成，準備推播至手機...")
 
-        # 第三步：將錄好的 MP4 影片傳送至手機
-        msg_video = f"ES300h 現場錄影存證 ({RECORD_SECONDS}秒)\n時間: {time.strftime('%Y-%m-%d %H:%M:%S')}"
+        msg_video = f"ES300h 現場錄影存證 ({cam_desc} / {RECORD_SECONDS}秒)\n時間: {time.strftime('%Y-%m-%d %H:%M:%S')}"
         send_media_alert("ES300h 哨兵錄影存證", msg_video, file_path=video_path, is_video=True, priority="high")
         cleanup_old_files()
 
@@ -252,7 +289,6 @@ def capture_photo_and_record_video(delta, voltage_mv, stream_type=VisionStreamTy
                 temp_proc.kill()
 
 def main():
-    # 寫入 DisablePowerDown = 1，防止官方電源管理在熄火5分鐘後搶先自動關機
     try:
         os.makedirs("/data/params/d", exist_ok=True)
         with open("/data/params/d/DisablePowerDown", "w") as f:
@@ -261,7 +297,7 @@ def main():
         print(f"設定 DisablePowerDown 失敗: {e}")
 
     sm = messaging.SubMaster(['accelerometer', 'pandaStates'])
-    
+
     base_x, base_y, base_z = None, None, None
     last_alert_time = 0
     low_volt_count = 0
@@ -271,7 +307,7 @@ def main():
 
     ignition = False
     voltage_mv = 14000
-    print(f"啟動 Comma 4 停車哨兵監測（同步網頁電壓 {get_low_voltage_mv()/1000:.1f}V + {RECORD_SECONDS}秒錄影推播）...")
+    print(f"啟動 Comma 4 停車哨兵監測（前廣角+車內雙鏡錄影 + 同步網頁電壓 {get_low_voltage_mv()/1000:.1f}V）...")
 
     while True:
         sm.update(100)
@@ -289,11 +325,10 @@ def main():
                     stop_custom_sensord()
                     print("[哨兵解除] 偵測到車輛啟動，退出停車警戒模式")
 
-            # 動態讀取三鏡頭網頁的 low_v.txt 設定 (若設為 0 則代表關閉低壓保護)
             cutoff_mv = get_low_voltage_mv()
             if not ignition and cutoff_mv > 0 and 8000 < voltage_mv < cutoff_mv:
                 low_volt_count += 1
-                if low_volt_count >= 300:  # 連續 30 秒低於網頁設定電壓才關機
+                if low_volt_count >= 300:
                     send_media_alert(
                         "ES300h 電瓶低電壓保護",
                         f"目前電瓶電壓僅 {voltage_mv/1000:.2f}V（低於設定值 {cutoff_mv/1000:.1f}V），為保護油電小電瓶，Comma 4 即將自動關機。",
@@ -318,7 +353,7 @@ def main():
             acc = sm['accelerometer'].acceleration.v
             if len(acc) == 3:
                 x, y, z = acc[0], acc[1], acc[2]
-                
+
                 if base_x is None:
                     base_x, base_y, base_z = x, y, z
                 else:
@@ -340,3 +375,4 @@ def main():
 
 if __name__ == "__main__":
     main()
+
