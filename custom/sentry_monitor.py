@@ -23,11 +23,11 @@ TG_CHAT_ID = "你的_CHAT_ID"
 
 # 靈敏度、雙鏡頭錄影與保護參數
 DUAL_CAM_MODE = True                    # True = 前廣角 + 車內雙鏡頭上下拼接; False = 僅前廣角鏡頭
-ACCEL_THRESHOLD = 0.20                  # 震動靈敏度閾值 (m/s^2)，越小越靈敏
+ACCEL_THRESHOLD = 0.20                  # 預設震動靈敏度 (優先同步網頁 sentry_sens.txt 設定)
 ARM_DELAY_SECONDS = 30                  # 熄火後延遲幾秒才進入警戒 (過濾下車關門震動)
 RECORD_SECONDS = 15                     # 觸發震動後錄影秒數 (建議 10 ~ 20 秒)
 COOLDOWN_SECONDS = 60                   # 每次警報冷卻時間 (秒)，避免連續洗版
-LOW_VOLTAGE_MV = 11400                  # 預設低電壓保護閾值 (優先同步三鏡頭網頁 low_v.txt 設定)
+LOW_VOLTAGE_MV = 11400                  # 預設低電壓保護閾值 (優先同步網頁 low_v.txt 設定)
 SNAPSHOT_DIR = "/data/media/0/sentry"   # 觸發時本地備份照片與影片的資料夾
 MAX_SAVED_FILES = 60                    # 最多保留幾個舊檔 (自動循環刪除最舊檔案)
 # ======================================================
@@ -47,6 +47,19 @@ def get_low_voltage_mv():
     except Exception:
         pass
     return LOW_VOLTAGE_MV
+
+def get_accel_threshold():
+    """直接同步三鏡頭監看網頁 (/data/tailscale/sentry_sens.txt) 的震動靈敏度設定"""
+    scfg = "/data/tailscale/sentry_sens.txt"
+    try:
+        if os.path.exists(scfg):
+            val = float(open(scfg).read().strip())
+            if val <= 0:
+                return 0.0
+            return val
+    except Exception:
+        pass
+    return ACCEL_THRESHOLD
 
 def cleanup_old_files():
     """自動清理過舊的照片與影片，避免佔滿儲存空間"""
@@ -212,7 +225,6 @@ def capture_photo_and_record_video(delta, voltage_mv):
                 print("車內鏡頭連線失敗，自動降級為單前鏡頭模式")
                 client_cabin = None
 
-        # 讀取初始幀（重試直到成功取得雙鏡頭畫面）
         target_w = 960
         first_frame = None
         last_cabin = None
@@ -240,7 +252,6 @@ def capture_photo_and_record_video(delta, voltage_mv):
         )
         send_media_alert("ES300h 停車哨兵警報", msg_photo, file_path=img_path, is_video=False, priority="urgent")
 
-        # 取得拼接後的最終解析度並建立 MP4 寫入器
         out_h, out_w = first_frame.shape[:2]
         if out_h % 2 != 0:
             out_h += 1
@@ -307,7 +318,7 @@ def main():
 
     ignition = False
     voltage_mv = 14000
-    print(f"啟動 Comma 4 停車哨兵監測（前廣角+車內雙鏡錄影 + 同步網頁電壓 {get_low_voltage_mv()/1000:.1f}V）...")
+    print(f"啟動 Comma 4 停車哨兵監測（網頁電壓 {get_low_voltage_mv()/1000:.1f}V + 靈敏度 {get_accel_threshold()}）...")
 
     while True:
         sm.update(100)
@@ -363,10 +374,11 @@ def main():
 
                 delta = math.sqrt((x - base_x)**2 + (y - base_y)**2 + (z - base_z)**2)
 
-                if is_armed and delta > ACCEL_THRESHOLD:
+                thresh = get_accel_threshold()
+                if is_armed and thresh > 0 and delta > thresh:
                     if now - last_alert_time > COOLDOWN_SECONDS:
                         last_alert_time = now
-                        print(f"[警報觸發] 震動強度: {delta:.3f} m/s²")
+                        print(f"[警報觸發] 震動強度: {delta:.3f} m/s² (門檻 {thresh})")
                         threading.Thread(
                             target=capture_photo_and_record_video,
                             args=(delta, voltage_mv),
@@ -375,4 +387,3 @@ def main():
 
 if __name__ == "__main__":
     main()
-
