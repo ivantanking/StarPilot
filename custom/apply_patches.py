@@ -2,13 +2,19 @@ import glob
 import os
 import re
 
-# 1. 注入 Tailscale 與三鏡頭監控開機自動啟動掛鉤
-hook = "(pgrep -x tailscaled >/dev/null || sudo nohup /data/tailscale/tailscaled --state=/data/tailscale/tailscaled.state --socket=/data/tailscale/tailscaled.sock >/dev/null 2>&1 &) && (pgrep -f custom/cam_stream.py >/dev/null || nohup python3 /data/openpilot/custom/cam_stream.py >/tmp/cam_stream.log 2>&1 &)"
+# 1. 注入 Tailscale、三鏡頭監控與停車哨兵模式開機自動啟動掛鉤
+hook = (
+    "(pgrep -x tailscaled >/dev/null || sudo nohup /data/tailscale/tailscaled --state=/data/tailscale/tailscaled.state --socket=/data/tailscale/tailscaled.sock >/dev/null 2>&1 &) && "
+    "(pgrep -f custom/cam_stream.py >/dev/null || nohup python3 /data/openpilot/custom/cam_stream.py >/tmp/cam_stream.log 2>&1 &) && "
+    "(pgrep -f custom/sentry_monitor.py >/dev/null || PYTHONPATH=/data/openpilot:/data/openpilot/msgq_repo:/data/openpilot/openpilot nohup python3 /data/openpilot/custom/sentry_monitor.py >/tmp/sentry.log 2>&1 &)"
+)
 for target in ["launch_chffrplus.sh", "launch_openpilot.sh"]:
   for p in glob.glob(f"**/{target}", recursive=True):
     txt = open(p).read()
-    if "custom/cam_stream.py" not in txt:
+    if "custom/sentry_monitor.py" not in txt:
       lines = txt.splitlines()
+      # 若先前已注入舊版 hook (僅含 cam_stream.py)，先移除舊行再寫入完整新版 hook
+      lines = [line for line in lines if "custom/cam_stream.py" not in line]
       lines.insert(1, hook)
       open(p, "w").write("\n".join(lines) + "\n")
       print("Injected hook into:", p)
@@ -74,4 +80,3 @@ for fp in glob.glob("**/galaxy/localization.py", recursive=True):
   if target_line in txt and "EXTRA_ZH_CHT" not in txt:
     open(fp, "w").write(txt.replace(target_line, replacement))
     print("Patched Galaxy localization:", fp)
-
