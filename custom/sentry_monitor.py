@@ -104,12 +104,12 @@ def send_alert_with_photo(title, message, img_path=None, priority="high"):
                         f"https://ntfy.sh{NTFY_TOPIC}",
                         data=f,
                         headers={
-                            "Title": title.encode('utf-8'),
-                            "Message": message.encode('utf-8'),
+                            "Title": title.encode("utf-8"),
+                            "Message": message.replace("\n", " | ").encode("utf-8"),
                             "Filename": os.path.basename(img_path),
                             "Priority": priority,
                             "Tags": "rotating_light,car"
-                        },
+                       },
                         timeout=15
                     )
             else:
@@ -126,7 +126,7 @@ def send_alert_with_photo(title, message, img_path=None, priority="high"):
 
         elif PUSH_METHOD == "telegram":
             if img_path and os.path.exists(img_path):
-                url = f"https://telegram.org{TG_BOT_TOKEN}/sendPhoto"
+                url = f"https://api.telegram.org/bot{TG_BOT_TOKEN}/sendPhoto"
                 with open(img_path, "rb") as f:
                     requests.post(
                         url,
@@ -135,7 +135,7 @@ def send_alert_with_photo(title, message, img_path=None, priority="high"):
                         timeout=15
                     )
             else:
-                url = f"https://telegram.org{TG_BOT_TOKEN}/sendMessage"
+                url = f"https://api.telegram.org/bot{TG_BOT_TOKEN}/sendMessage"
                 requests.post(
                     url,
                     data={"chat_id": TG_CHAT_ID, "text": f"🚨 {title}\n\n{message}"},
