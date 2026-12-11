@@ -59,6 +59,16 @@ def is_camerad_running():
     res = subprocess.run(["pgrep", "-f", "camerad"], stdout=subprocess.PIPE)
     return res.returncode == 0
 
+def nv12_buf_to_bgr(buf):
+    """精準依照 buf.uv_offset 解析 Comma 4 NV12 影像，徹底消除頂部綠邊"""
+    w, h, stride = buf.width, buf.height, buf.stride
+    yuv = np.frombuffer(buf.data, dtype=np.uint8)
+    y_plane = yuv[:stride * h].reshape((h, stride))[:, :w]
+    uv_offset = getattr(buf, "uv_offset", stride * h)
+    uv_plane = yuv[uv_offset : uv_offset + stride * (h // 2)].reshape((h // 2, stride))[:, :w]
+    nv12_clean = np.vstack([y_plane, uv_plane])
+    return cv2.cvtColor(nv12_clean, cv2.COLOR_YUV2BGR_NV12)
+
 def send_media_alert(title, message, file_path=None, is_video=False, priority="high"):
     """發送文字、照片或影片推播至手機"""
     try:
@@ -145,10 +155,8 @@ def capture_photo_and_record_video(delta, voltage_mv, stream_type=VisionStreamTy
             print("讀取鏡頭影像逾時")
             return
 
-        w, h, stride = first_buf.width, first_buf.height, first_buf.stride
-        yuv = np.frombuffer(first_buf.data, dtype=np.uint8)
-        yuv_reshaped = yuv[:stride * h * 3 // 2].reshape((h * 3 // 2, stride))
-        bgr = cv2.cvtColor(yuv_reshaped[:, :w], cv2.COLOR_YUV2BGR_NV12)
+        w, h = first_buf.width, first_buf.height
+        bgr = nv12_buf_to_bgr(first_buf)
 
         timestamp = time.strftime("%Y%m%d_%H%M%S")
         img_path = os.path.join(SNAPSHOT_DIR, f"sentry_{timestamp}.jpg")
@@ -167,7 +175,6 @@ def capture_photo_and_record_video(delta, voltage_mv, stream_type=VisionStreamTy
         # 第二步：開始錄製 MP4 影片 (縮放為寬 1280 兼顧清晰度與手機上傳速度)
         out_w = 1280
         out_h = int(h * (out_w / w))
-        # 確保高度為偶數以符合 mp4v/h264 編碼要求
         if out_h % 2 != 0:
             out_h += 1
 
@@ -187,9 +194,7 @@ def capture_photo_and_record_video(delta, voltage_mv, stream_type=VisionStreamTy
                 now_t = time.time()
                 if now_t - last_write >= frame_interval:
                     last_write = now_t
-                    yuv_f = np.frombuffer(buf.data, dtype=np.uint8)
-                    yuv_r = yuv_f[:stride * h * 3 // 2].reshape((h * 3 // 2, stride))
-                    bgr_f = cv2.cvtColor(yuv_r[:, :w], cv2.COLOR_YUV2BGR_NV12)
+                    bgr_f = nv12_buf_to_bgr(buf)
                     resized = cv2.resize(bgr_f, (out_w, out_h))
                     video_writer.write(resized)
 
@@ -224,6 +229,10 @@ def main():
     last_sensord_check = 0
     is_armed = False
 
+    # 移到迴圈外部初始化，確保記憶最新一次讀到的真實電壓與點火狀態
+    ignition = False
+    voltage_mv = 14000
+
     print(f"啟動 Comma 4 停車哨兵監測（瞬間拍照 + {RECORD_SECONDS}秒錄影推播）...")
 
     while True:
@@ -234,8 +243,6 @@ def main():
             last_sensord_check = now
             ensure_sensord_running()
 
-        ignition = False
-        voltage_mv = 14000
         if sm.updated['pandaStates'] and len(sm['pandaStates']) > 0:
             ps = sm['pandaStates'][0]
             ignition = ps.ignitionLine
@@ -261,9 +268,6 @@ def main():
             else:
                 low_volt_count = 0
 
-        armed_now = (not ignition) and ((now - last_ignition_on_time) >= ARM_DELAY_SECONDS)
-        if armed_now and not is_armed:
-            is_armed = True
         armed_now = (not ignition) and ((now - last_ignition_on_time) >= ARM_DELAY_SECONDS)
         if armed_now and not is_armed:
             is_armed = True
@@ -294,4 +298,4 @@ def main():
                         ).start()
 
 if __name__ == "__main__":
-    main()          
+    main()
