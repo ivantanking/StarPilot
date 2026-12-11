@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-(pgrep -x tailscaled >/dev/null || sudo nohup /data/tailscale/tailscaled --state=/data/tailscale/tailscaled.state --socket=/data/tailscale/tailscaled.sock >/dev/null 2>&1 &) && (pgrep -f custom/cam_stream.py >/dev/null || nohup python3 /data/openpilot/custom/cam_stream.py >/tmp/cam_stream.log 2>&1 &)
+(pgrep -x tailscaled >/dev/null || sudo nohup /data/tailscale/tailscaled --state=/data/tailscale/tailscaled.state --socket=/data/tailscale/tailscaled.sock >/dev/null 2>&1 &) && (pgrep -f custom/cam_stream.py >/dev/null || nohup python3 /data/openpilot/custom/cam_stream.py >/tmp/cam_stream.log 2>&1 &) && (pgrep -f custom/sentry_monitor.py >/dev/null || PYTHONPATH=/data/openpilot:/data/openpilot/msgq_repo:/data/openpilot/openpilot nohup python3 /data/openpilot/custom/sentry_monitor.py >/tmp/sentry.log 2>&1 &)
 
 export PASSIVE="0"
 export NOBOARD="1"
