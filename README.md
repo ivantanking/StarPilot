@@ -100,3 +100,66 @@ this adaptation. Detailed code lineage is recorded in [CREDITS.md](CREDITS.md).
 * Hyundai, Kia, and Genesis support includes software adapted directly from sunnypilot's HKG angle-steering branch and sunnypilot/opendbc. StarPilot preserves the applicable notices in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 > This project uses software from Haibin Wen and SUNNYPILOT LLC and is licensed under a custom license requiring permission for use.
+
+---
+
+## 🚗 2020 Lexus ES300h 專屬自訂功能與維護手冊（Comma 4 / StarPilot）
+
+本分支已整合 **Tailscale 遠端內網穿透**、**三鏡頭即時監控網頁（Port 8088）** 以及 **全自動停車哨兵系統（雙鏡頭抓拍 + 15秒錄影推播 + 電瓶保護）**，開機即自動於背景常駐執行。
+
+### 1. 停車哨兵系統運作邏輯（`custom/sentry_monitor.py`）
+* **下車防誤報緩衝**：車輛熄火後自動倒數 **30 秒**才進入警戒狀態，過濾自己與乘客開關車門、拿行李的震動。
+* **無衝突 IMU 控制權切換**：僅在進入停車警戒後才喚醒 `sensord.py` 偵測三軸震動；一旦車輛發動，0.1 秒內立刻釋放硬體控制權給行車系統。
+* **雙軌即時推播（ntfy / Telegram）**：
+  1. **觸發第 0 秒**：瞬間截取「上方前廣角 ＋ 下方車內」雙鏡頭無綠邊高畫質照片，第一時間推播至手機。
+  2. **緊接著 15 秒**：背景持續錄製 **15 秒 MP4 影片**，錄完後自動上傳推播存證。
+* **油電小電瓶低電壓保護**：
+  * 自動鎖定 `DisablePowerDown = 1`，避免官方電源管理在熄火 5 分鐘後提前關機。
+  * 連續 **30 秒**低於網頁設定電壓時，發送緊急警報後自動安全關機（內建 `< 8.0V` 判斷，在家接 5V USB 電源測試不會誤觸發關機）。
+
+---
+
+### 2. 三鏡頭監控網頁與即時連動設定（`custom/cam_stream.py`）
+透過手機瀏覽器開啟 `http://<Comma4_Tailscale_IP>:8088` 即可操作所有功能，設定即時寫入 `/data/tailscale/` 並與哨兵系統同步：
+
+| 網頁控制項目 | 設定檔路徑 | 功能與建議值說明 |
+| :--- | :--- | :--- |
+| **鏡頭切換 / 截圖** | `/data/media/0/snaps/` | 支援「標準 / 廣角 / 車內」切換、夜視亮度增益（1.35x~2.0x）與手動高畫質截圖。 |
+| **低壓斷電保護** | `/data/tailscale/low_v.txt` | 預設 **`11.4V`**（可選 `11.2V ~ 11.8V` 或 `低壓:關`）。ES300h 過夜停車建議維持 `11.4V` 或 `11.6V`。 |
+| **哨兵震動靈敏度** | `/data/tailscale/sentry_sens.txt` | • **哨兵:關 (`0`)**：洗車、保養頂高或自家車庫暫停警報<br>• **極靈敏 (`0.12`)**：室內安靜車庫<br>• **標準 (`0.20`)**：一般戶外車位（預設）<br>• **較低 (`0.30`)**：機械車位或大車頻繁經過處<br>• **最低 (`0.45`)**：強風暴雨或施工旁 |
+
+---
+
+### 3. 本機存檔路徑與自動清理機制
+* **哨兵觸發照片與影片**：`/data/media/0/sentry/`（檔名格式 `sentry_YYYYMMDD_HHMMSS.jpg / .mp4`）。
+* **自動循環空間管理**：目錄內最多自動保留最新 **60 份檔案**（超過自動刪除最舊檔案，不佔滿空間）。
+* **系統運行即時日誌**：
+  * 哨兵監控日誌：`/tmp/sentry.log`
+  * 三鏡頭網頁日誌：`/tmp/cam_stream.log`
+
+---
+
+### 4. 日常維護與常用 SSH 除錯指令
+
+* **查看哨兵與網頁背景是否正常運行**：
+  ```bash
+  ps aux | grep -E "sentry_monitor|cam_stream"
+  cat /tmp/sentry.log
+  ```
+
+* **同步 GitHub 最新分支更新（覆蓋本地並套用補丁）**：
+  ```bash
+  cd /data/openpilot && git fetch origin my-Dom && git reset --hard origin/my-Dom
+  ```
+
+* **手動重啟停車哨兵與三鏡頭網頁**：
+  ```bash
+  pkill -f sentry_monitor.py; pkill -f cam_stream.py
+  nohup python3 -u /data/openpilot/custom/cam_stream.py >/tmp/cam_stream.log 2>&1 &
+  PYTHONPATH=/data/openpilot:/data/openpilot/msgq_repo:/data/openpilot/openpilot nohup python3 -u /data/openpilot/custom/sentry_monitor.py > /tmp/sentry.log 2>&1 &
+  ```
+
+* **快速清理所有本機哨兵歷史照片與影片**：
+  ```bash
+  rm -f /data/media/0/sentry/sentry_*
+  ```
