@@ -32,6 +32,7 @@ MAX_SAVED_FILES = 60                    # 最多保留幾個舊檔 (自動循環
 # ======================================================
 
 os.makedirs(SNAPSHOT_DIR, exist_ok=True)
+custom_sensord_proc = None
 
 def cleanup_old_files():
     """自動清理過舊的照片與影片，避免佔滿儲存空間"""
@@ -44,15 +45,33 @@ def cleanup_old_files():
         print(f"清理舊檔案失敗: {e}")
 
 def ensure_sensord_running():
-    """確保 Offroad 休眠狀態下 sensord.py 依然在背景運行以提供 IMU 震動數據"""
+    """僅在停車警戒模式下，確保 sensord.py 在背景運行以提供 IMU 震動數據"""
+    global custom_sensord_proc
     res = subprocess.run(["pgrep", "-f", "sensord.py"], stdout=subprocess.PIPE)
     if res.returncode != 0:
         sensord_py = "/data/openpilot/openpilot/system/sensord/sensord.py"
         if os.path.exists(sensord_py):
             env = os.environ.copy()
             env["PYTHONPATH"] = "/data/openpilot:/data/openpilot/msgq_repo:/data/openpilot/openpilot"
-            subprocess.Popen(["python3", sensord_py], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            print("[哨兵系統] 已自動喚醒 sensord.py 讀取 IMU 感測器")
+            custom_sensord_proc = subprocess.Popen(
+                ["python3", sensord_py],
+                env=env,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL
+            )
+            print("[哨兵系統] 已在停車警戒模式喚醒 sensord.py 讀取 IMU")
+
+def stop_custom_sensord():
+    """車輛啟動時，立刻釋放自啟的 sensord.py 讓官方 manager 無縫接管"""
+    global custom_sensord_proc
+    if custom_sensord_proc is not None:
+        custom_sensord_proc.terminate()
+        try:
+            custom_sensord_proc.wait(timeout=2)
+        except subprocess.TimeoutExpired:
+            custom_sensord_proc.kill()
+        custom_sensord_proc = None
+        print("[哨兵系統] 已釋放自啟的 sensord.py 控制權給行車系統")
 
 def is_camerad_running():
     """檢查目前 camerad 影像服務是否正在執行"""
@@ -233,15 +252,11 @@ def main():
     ignition = False
     voltage_mv = 14000
 
-    print(f"啟動 Comma 4 停車哨兵監測（瞬間拍照 + {RECORD_SECONDS}秒錄影推播）...")
+    print(f"啟動 Comma 4 停車哨兵監測（無衝突 IMU 釋放 + {RECORD_SECONDS}秒錄影推播）...")
 
     while True:
         sm.update(100)
         now = time.time()
-
-        if now - last_sensord_check > 5.0:
-            last_sensord_check = now
-            ensure_sensord_running()
 
         if sm.updated['pandaStates'] and len(sm['pandaStates']) > 0:
             ps = sm['pandaStates'][0]
@@ -252,6 +267,7 @@ def main():
                 last_ignition_on_time = now
                 if is_armed:
                     is_armed = False
+                    stop_custom_sensord()
                     print("[哨兵解除] 偵測到車輛啟動，退出停車警戒模式")
 
             if not ignition and 8000 < voltage_mv < LOW_VOLTAGE_MV:
@@ -272,6 +288,11 @@ def main():
         if armed_now and not is_armed:
             is_armed = True
             print(f"[哨兵啟動] 已熄火滿 {ARM_DELAY_SECONDS} 秒，正式進入停車震動警戒！")
+
+        # 僅在「已正式進入停車警戒 (is_armed == True)」時，才檢查並喚醒 sensord.py
+        if is_armed and (now - last_sensord_check > 5.0):
+            last_sensord_check = now
+            ensure_sensord_running()
 
         if sm.updated['accelerometer']:
             acc = sm['accelerometer'].acceleration.v
@@ -299,4 +320,3 @@ def main():
 
 if __name__ == "__main__":
     main()
-
