@@ -44,6 +44,19 @@ def cleanup_old_files():
     except Exception as e:
         print(f"清理舊檔案失敗: {e}")
 
+def get_low_voltage_mv():
+    """直接同步三鏡頭監看網頁 (/data/tailscale/low_v.txt) 的低電壓保護設定"""
+    vcfg = "/data/tailscale/low_v.txt"
+    try:
+        if os.path.exists(vcfg):
+            val = float(open(vcfg).read().strip())
+            if val <= 0:
+                return 0  # 網頁選擇「低壓:關」時，同步停用低電壓關機
+            return int(val * 1000)
+    except Exception:
+        pass
+    return LOW_VOLTAGE_MV  # 若尚未在網頁設定過，預設使用 11.4V (11400mV)
+
 def ensure_sensord_running():
     """僅在停車警戒模式下，確保 sensord.py 在背景運行以提供 IMU 震動數據"""
     global custom_sensord_proc
