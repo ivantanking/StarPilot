@@ -239,7 +239,15 @@ def capture_photo_and_record_video(delta, voltage_mv, stream_type=VisionStreamTy
                 temp_proc.kill()
 
 def main():
-    sm = messaging.SubMaster(['accelerometer', 'pandaStates'])
+    # 1. 在程式一啟動時，先寫入 DisablePowerDown = 1，防止官方電源管理搶先自動關機
+    try:
+        os.makedirs("/data/params/d", exist_ok=True)
+        with open("/data/params/d/DisablePowerDown", "w") as f:
+            f.write("1")
+    except Exception as e:
+        print(f"設定 DisablePowerDown 失敗: {e}")
+
+        sm = messaging.SubMaster(['accelerometer', 'pandaStates'])
     
     base_x, base_y, base_z = None, None, None
     last_alert_time = 0
