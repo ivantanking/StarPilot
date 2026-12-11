@@ -179,7 +179,7 @@ def main():
             voltage_mv = ps.voltage
 
             # 僅在熄火狀態下執行低電壓保護
-            if not ignition and voltage_mv < LOW_VOLTAGE_MV:
+            if not ignition and 8000 < voltage_mv < LOW_VOLTAGE_MV:
                 low_volt_count += 1
                 if low_volt_count >= 100:  # 連續約 10 秒低於 12.0V
                     send_alert_with_photo(
