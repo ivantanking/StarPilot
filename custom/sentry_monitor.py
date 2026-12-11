@@ -30,6 +30,17 @@ SNAPSHOT_DIR = "/data/media/0/sentry"   # 觸發時本地備份照片的資料�
 
 os.makedirs(SNAPSHOT_DIR, exist_ok=True)
 
+def ensure_sensord_running():
+    """確保 Offroad 休眠狀態下 sensord.py 依然在背景運行以提供 IMU 震動數據"""
+    res = subprocess.run(["pgrep", "-f", "sensord.py"], stdout=subprocess.PIPE)
+    if res.returncode != 0:
+        sensord_py = "/data/openpilot/openpilot/system/sensord/sensord.py"
+        if os.path.exists(sensord_py):
+            env = os.environ.copy()
+            env["PYTHONPATH"] = "/data/openpilot:/data/openpilot/msgq_repo:/data/openpilot/openpilot"
+            subprocess.Popen(["python3", sensord_py], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            print("[哨兵系統] 已自動喚醒 sensord.py 讀取 IMU 感測器")
+
 def is_camerad_running():
     """檢查目前 camerad 影像服務是否正在執行"""
     res = subprocess.run(["pgrep", "-f", "camerad"], stdout=subprocess.PIPE)
@@ -157,13 +168,19 @@ def main():
     last_alert_time = 0
     low_volt_count = 0
     last_ignition_on_time = time.time()  # 記錄最後一次紅火開啟時間（啟動時預設緩衝30秒）
+    last_sensord_check = 0
     is_armed = False
 
-    print("啟動 Comma 4 停車哨兵監測（含30秒下車緩衝、截圖推播與電瓶保護）...")
+    print("啟動 Comma 4 停車哨兵監測（含自動喚醒 IMU、30秒下車緩衝與截圖推播）...")
 
     while True:
         sm.update(100)
         now = time.time()
+
+        # 每 5 秒檢查一次 sensord.py 是否在運行（防止 Offroad 休眠後 IMU 斷訊）
+        if now - last_sensord_check > 5.0:
+            last_sensord_check = now
+            ensure_sensord_running()
 
         ignition = False
         voltage_mv = 14000
