@@ -34,6 +34,7 @@ MAX_SAVED_FILES = 60                    # 最多保留幾個舊檔 (自動循環
 
 os.makedirs(SNAPSHOT_DIR, exist_ok=True)
 custom_sensord_proc = None
+is_car_on = False
 
 def get_low_voltage_mv():
     """直接同步三鏡頭監看網頁 (/data/tailscale/low_v.txt) 的低電壓保護設定"""
@@ -98,6 +99,7 @@ def stop_custom_sensord():
         except subprocess.TimeoutExpired:
             custom_sensord_proc.kill()
         custom_sensord_proc = None
+is_car_on = False
         print("[哨兵系統] 已釋放自啟的 sensord.py 控制權給行車系統")
 
 def is_camerad_running():
@@ -267,7 +269,7 @@ def capture_photo_and_record_video(delta, voltage_mv):
         frame_interval = 1.0 / fps
         last_write = 0
 
-        while time.time() - start_rec < RECORD_SECONDS:
+        while time.time() - start_rec < RECORD_SECONDS and not is_car_on:
             now_t = time.time()
             if now_t - last_write >= frame_interval:
                 frame, last_cabin = get_combined_frame(client_wide, client_cabin, target_w, last_cabin)
@@ -300,6 +302,7 @@ def capture_photo_and_record_video(delta, voltage_mv):
                 temp_proc.kill()
 
 def main():
+    global is_car_on
     try:
         os.makedirs("/data/params/d", exist_ok=True)
         with open("/data/params/d/DisablePowerDown", "w") as f:
@@ -327,6 +330,7 @@ def main():
         if sm.updated['pandaStates'] and len(sm['pandaStates']) > 0:
             ps = sm['pandaStates'][0]
             ignition = ps.ignitionLine
+            is_car_on = ignition
             voltage_mv = ps.voltage
 
             if ignition:
