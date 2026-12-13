@@ -110,3 +110,4 @@ for fp in glob.glob("**/selfdrive/navigation/navd.py", recursive=True):
   if old_lang in txt:
     open(fp, "w").write(txt.replace(old_lang, new_lang))
     print("Patched navd.py language to zh-Hant:", fp)
+
