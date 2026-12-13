@@ -115,3 +115,11 @@ for fp in glob.glob("**/selfdrive/navigation/navd.py", recursive=True):
   if old_lang in txt:
     open(fp, "w").write(txt.replace(old_lang, new_lang))
     print("Patched navd.py language to zh-Hant:", fp)
+
+for fp in glob.glob("**/starpilot/ui/presentation.py", recursive=True):
+  txt = open(fp).read()
+  old_str = '.get(language, "Inter-Regular.ttf")'
+  new_str = '.get(language, "NotoSansCJKtc-Regular.otf")'
+  if old_str in txt:
+    open(fp, "w").write(txt.replace(old_str, new_str))
+    print("Patched StarPilot BitmapFonts fallback to NotoSansCJKtc:", fp)
