@@ -119,7 +119,7 @@ for fp in glob.glob("**/selfdrive/navigation/navd.py", recursive=True):
 for fp in glob.glob("**/starpilot/ui/presentation.py", recursive=True):
   txt = open(fp).read()
   old_str = '.get(language, "Inter-Regular.ttf")'
-  new_str = '.get(language, "NotoSansCJKtc-Regular.otf")'
+  new_str = '.get(language, "unifont.otf")'
   if old_str in txt:
     open(fp, "w").write(txt.replace(old_str, new_str))
     print("Patched StarPilot BitmapFonts fallback to NotoSansCJKtc:", fp)
