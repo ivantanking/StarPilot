@@ -91,11 +91,16 @@ for fp in glob.glob("**/system/ui/lib/application.py", recursive=True):
   if '"en": "NotoSansCJKtc-Regular.otf"' not in new_txt:
     new_txt = new_txt.replace(
         '"zh-CHT": "NotoSansCJKtc-Regular.otf",',
-        '"zh-CHT": "NotoSansCJKtc-Regular.otf",\n  "en": "NotoSansCJKtc-Regular.otf",',
+        '"zh-CHT": "NotoSansCJKtc-Regular.otf",\n  "en":'
+        ' "NotoSansCJKtc-Regular.otf",',
     )
-  old_cp = 'codepoints = sorted(map(ord, _po_chars(language)))'
-  new_cp = 'codepoints = sorted(set(map(ord, _po_chars(language))) | (set(map(ord, _po_chars("zh-CHT"))) | set(range(0x4E00, 0x9FFF + 1)) if language == "en" else set()))'
-  if old_cp in new_txt and '0x4E00' not in new_txt:
+  old_cp = "codepoints = sorted(map(ord, _po_chars(language)))"
+  new_cp = (
+      'codepoints = sorted(set(map(ord, _po_chars(language))) | (set(map(ord,'
+      ' _po_chars("zh-CHT"))) | set(range(0x4E00, 0x9FFF + 1)) if language =='
+      ' "en" else set()))'
+  )
+  if old_cp in new_txt and "0x4E00" not in new_txt:
     new_txt = new_txt.replace(old_cp, new_cp)
   if new_txt != txt:
     open(fp, "w").write(new_txt)
@@ -110,4 +115,3 @@ for fp in glob.glob("**/selfdrive/navigation/navd.py", recursive=True):
   if old_lang in txt:
     open(fp, "w").write(txt.replace(old_lang, new_lang))
     print("Patched navd.py language to zh-Hant:", fp)
-
