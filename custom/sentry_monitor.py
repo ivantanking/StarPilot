@@ -90,7 +90,6 @@ def ensure_sensord_running():
             print("[哨兵系統] 已在停車警戒模式喚醒 sensord.py 讀取 IMU")
 
 def stop_custom_sensord():
-    """車輛啟動時，立刻釋放自啟的 sensord.py 讓官方 manager 無縫接管"""
     global custom_sensord_proc
     if custom_sensord_proc is not None:
         custom_sensord_proc.terminate()
@@ -99,9 +98,7 @@ def stop_custom_sensord():
         except subprocess.TimeoutExpired:
             custom_sensord_proc.kill()
         custom_sensord_proc = None
-is_car_on = False
-        print("[哨兵系統] 已釋放自啟的 sensord.py 控制權給行車系統")
-
+        print("[哨兵系統] 已釋放自啟的 sensord 控制權給行車系統")
 def is_camerad_running():
     """檢查目前 camerad 影像服務是否正在執行"""
     res = subprocess.run(["pgrep", "-f", "camerad"], stdout=subprocess.PIPE)
