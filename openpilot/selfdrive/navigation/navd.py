@@ -97,9 +97,7 @@ class RouteEngine:
     cloudlog.warning(f"Calculating route {self.last_position} -> {destination}")
     self.nav_destination = destination
 
-    lang = self.params.get('LanguageSetting')
-    if lang is not None:
-      lang = lang.replace('main_', '')
+    lang = 'zh-Hant'
 
     token = self.mapbox_token
     if self.api is not None:
