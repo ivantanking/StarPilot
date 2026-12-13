@@ -196,7 +196,7 @@ class BitmapFonts:
     if language not in fonts or not self._language_chars.issuperset(text):
       filename = {"ja": "NotoSansCJKjp-Regular.otf", "ko": "NotoSansCJKkr-Regular.otf",
                   "zh-CHS": "NotoSansCJKsc-Regular.otf", "zh-CHT": "unifont.otf", "main_zh-CHT": "unifont.otf", "zh-Hant": "unifont.otf",
-                  "th": "NotoSansThai-Regular.ttf"}.get(language, "Inter-Regular.ttf")
+                  "th": "NotoSansThai-Regular.ttf"}.get(language, "NotoSansCJKtc-Regular.otf")
       directory = Path(__file__).parents[2] / "selfdrive/assets/fonts"
       chars = set(map(chr, range(32, 127))) | set(text) | (self._language_chars if language in fonts else set())
       chars.update(TRANSLATIONS_DIR.joinpath(f"app_{language}.po").read_text(encoding="utf-8"))
