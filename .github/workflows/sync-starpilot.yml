@@ -30,7 +30,7 @@ jobs:
           git remote add upstream "$UP_URL"
           git fetch upstream --prune
 
-          # 1. 將上游的所有分支一併對應同步到你的 GitHub（排除你的兩個專屬分支，並忽略冷門測試分支的 workflow 權限限制）
+          # 1. 將上游的所有分支一併對應同步到你的 GitHub（排除兩個專屬分支，並忽略冷門分支的 workflow 權限限制）
           for branch in $(git branch -r | grep 'upstream/' | grep -v 'HEAD' | sed 's/ *upstream\///'); do
             if [ "$branch" != "my-starpilot" ] && [ "$branch" != "my-Dom" ]; then
               echo "Syncing branch: $branch"
@@ -43,7 +43,7 @@ jobs:
           git checkout my-starpilot
           git merge upstream/stable -X theirs --no-edit
           git rm -rf .github/workflows || true
-          git checkout HEAD^1 -- .github/workflows || true
+          git checkout origin/my-starpilot -- .github/workflows
           python3 custom/apply_patches.py
           git add -A
           git diff --staged --quiet || git commit -m "Apply custom patches"
@@ -55,7 +55,7 @@ jobs:
           git checkout my-Dom
           git merge upstream/Dom -X theirs --no-edit
           git rm -rf .github/workflows || true
-          git checkout HEAD^1 -- .github/workflows || true
+          git checkout origin/my-starpilot -- .github/workflows
           python3 custom/apply_patches.py
           git add -A
           git diff --staged --quiet || git commit -m "Apply custom patches on Dom"
