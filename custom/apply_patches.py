@@ -11,10 +11,14 @@ hook = (
 for target in ["launch_chffrplus.sh", "launch_openpilot.sh"]:
   for p in glob.glob(f"**/{target}", recursive=True):
     txt = open(p).read()
-    if "custom/sentry_monitor.py" not in txt:
+    if "opendbc_repo" not in txt or "custom/sentry_monitor.py" not in txt:
       lines = txt.splitlines()
-      # 若先前已注入舊版 hook (僅含 cam_stream.py)，先移除舊行再寫入完整新版 hook
-      lines = [line for line in lines if "custom/cam_stream.py" not in line]
+      lines = [
+          line
+          for line in lines
+          if "custom/cam_stream.py" not in line
+          and "custom/sentry_monitor.py" not in line
+      ]
       lines.insert(1, hook)
       open(p, "w").write("\n".join(lines) + "\n")
       print("Injected hook into:", p)
@@ -37,13 +41,12 @@ for fp in glob.glob("**/monitoring/policy.py", recursive=True):
     open(fp, "w").write(new_txt)
     print("Patched DM policy:", fp)
 
-# 3. 放寬視覺與姿態丟幀容錯 (vipc_dropped_frames < 3)
+# 3. 放寬視覺與姿態丟幀容錯 (vipc_dropped_frames < 3) 與 Chestnut eGPU 130W
 for fp in glob.glob("**/modeld/modeld.py", recursive=True):
   txt = open(fp).read()
   new_txt = txt.replace(
       "vipc_dropped_frames == 0", "vipc_dropped_frames < 3"
   )
-  # 5. 順便調高 Chestnut eGPU 功耗上限為 130W（若需要 175W 可自行改數字）
   new_txt = new_txt.replace(
       "os.environ.setdefault('AM_POWER_LIMIT', '100')",
       "os.environ.setdefault('AM_POWER_LIMIT', '130')",
@@ -80,3 +83,30 @@ for fp in glob.glob("**/galaxy/localization.py", recursive=True):
   if target_line in txt and "EXTRA_ZH_CHT" not in txt:
     open(fp, "w").write(txt.replace(target_line, replacement))
     print("Patched Galaxy localization:", fp)
+
+# 5. 英文介面下強制載入繁體中文字型與完整中文字元集，並強制導航路線語系為繁體中文 (zh-Hant)
+for fp in glob.glob("**/system/ui/lib/application.py", recursive=True):
+  txt = open(fp).read()
+  new_txt = txt
+  if '"en": "NotoSansCJKtc-Regular.otf"' not in new_txt:
+    new_txt = new_txt.replace(
+        '"zh-CHT": "NotoSansCJKtc-Regular.otf",',
+        '"zh-CHT": "NotoSansCJKtc-Regular.otf",\n  "en": "NotoSansCJKtc-Regular.otf",',
+    )
+  old_cp = 'codepoints = sorted(map(ord, _po_chars(language)))'
+  new_cp = 'codepoints = sorted(set(map(ord, _po_chars(language))) | (set(map(ord, _po_chars("zh-CHT"))) | set(range(0x4E00, 0x9FFF + 1)) if language == "en" else set()))'
+  if old_cp in new_txt and '0x4E00' not in new_txt:
+    new_txt = new_txt.replace(old_cp, new_cp)
+  if new_txt != txt:
+    open(fp, "w").write(new_txt)
+    print("Patched UI font fallback for Traditional Chinese in English mode:", fp)
+
+for fp in glob.glob("**/selfdrive/navigation/navd.py", recursive=True):
+  txt = open(fp).read()
+  old_lang = """    lang = self.params.get('LanguageSetting')
+    if lang is not None:
+      lang = lang.replace('main_', '')"""
+  new_lang = "    lang = 'zh-Hant'"
+  if old_lang in txt:
+    open(fp, "w").write(txt.replace(old_lang, new_lang))
+    print("Patched navd.py language to zh-Hant:", fp)
