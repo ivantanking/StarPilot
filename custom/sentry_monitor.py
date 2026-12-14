@@ -204,6 +204,13 @@ def capture_photo_and_record_video(delta, voltage_mv):
     temp_proc = None
     video_writer = None
     try:
+        # 緩衝 4 秒：若為車主開門上車並隨即發動引擎，直接取消不搶佔相機硬體
+        for _ in range(40):
+            if is_car_on:
+                print("[哨兵取消] 偵測到車主上車發動，取消觸發並禮讓行車攝影機")
+                return
+            time.sleep(0.1)
+
         if not is_camerad_running():
             temp_proc = subprocess.Popen(
                 ["/data/openpilot/openpilot/system/camerad/camerad"],
