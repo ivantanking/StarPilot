@@ -199,7 +199,9 @@ class BitmapFonts:
                   "th": "NotoSansThai-Regular.ttf"}.get(language, "NotoSansCJKtc-Regular.otf")
       directory = Path(__file__).parents[2] / "selfdrive/assets/fonts"
       chars = set(map(chr, range(32, 127))) | set(text) | (self._language_chars if language in fonts else set())
-      chars.update(TRANSLATIONS_DIR.joinpath(f"app_{language}.po").read_text(encoding="utf-8"))
+      po_file = TRANSLATIONS_DIR.joinpath(f"app_{language}.po")
+      if po_file.is_file():
+        chars.update(po_file.read_text(encoding="utf-8"))
       points = sorted(map(ord, chars))
       glyphs = np.array(points, dtype=np.int32)
       font = rl.load_font_ex(str(directory / filename), 64, glyphs, len(points))
