@@ -91,14 +91,15 @@ def ensure_sensord_running():
 
 def stop_custom_sensord():
     global custom_sensord_proc
+    subprocess.run(["pkill", "-9", "-f", "openpilot/system/sensord/sensord.py"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     if custom_sensord_proc is not None:
-        custom_sensord_proc.terminate()
         try:
-            custom_sensord_proc.wait(timeout=2)
-        except subprocess.TimeoutExpired:
             custom_sensord_proc.kill()
+            custom_sensord_proc.wait(timeout=0.5)
+        except Exception:
+            pass
         custom_sensord_proc = None
-        print("[哨兵系統] 已釋放自啟的 sensord 控制權給行車系統")
+    print("[哨兵系統] 已強制秒殺自啟 sensord.py 並釋放控制權給行車系統")
 def is_camerad_running():
     """檢查目前 camerad 影像服務是否正在執行"""
     res = subprocess.run(["pgrep", "-f", "camerad"], stdout=subprocess.PIPE)
@@ -333,7 +334,7 @@ def main():
 
         if sm.updated['pandaStates'] and len(sm['pandaStates']) > 0:
             ps = sm['pandaStates'][0]
-            ignition = ps.ignitionLine
+            ignition = bool(ps.ignitionLine or ps.ignitionCan)
             is_car_on = ignition
             voltage_mv = ps.voltage
 
@@ -342,7 +343,8 @@ def main():
                 if is_armed:
                     is_armed = False
                     stop_custom_sensord()
-                    print("[哨兵解除] 偵測到車輛啟動，退出停車警戒模式")
+                    print("[哨兵解除] 偵測到車輛啟動，執行系統重啟以釋放硬體與記憶體...", flush=True)
+                    subprocess.run(["sudo", "reboot"])
 
             cutoff_mv = get_low_voltage_mv()
             if not ignition and cutoff_mv > 0 and 8000 < voltage_mv < cutoff_mv:
