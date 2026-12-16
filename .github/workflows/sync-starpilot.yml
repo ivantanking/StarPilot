@@ -32,7 +32,7 @@ jobs:
 
           # 1. 將上游的所有分支一併對應同步到你的 GitHub（排除兩個專屬分支，並忽略冷門分支的 workflow 權限限制）
           for branch in $(git branch -r | grep 'upstream/' | grep -v 'HEAD' | sed 's/ *upstream\///'); do
-            if [ "$branch" != "my-starpilot" ] && [ "$branch" != "my-Dom" ]; then
+            if [ "$branch" != "my-starpilot" ] && [ "$branch" != "my-Dom" ] && [ "$branch" != "my-stable" ] && [ "$branch" != "my-testing" ]; then
               echo "Syncing branch: $branch"
               git push origin "refs/remotes/upstream/$branch:refs/heads/$branch" --force || true
             fi
@@ -60,3 +60,27 @@ jobs:
           git add -A
           git diff --staged --quiet || git commit -m "Apply custom patches on Dom"
           git push origin my-Dom
+
+      - name: Merge stable into my-stable
+        run: |
+          git fetch origin my-stable:my-stable || git checkout -b my-stable origin/my-Dom
+          git checkout my-stable
+          git merge upstream/stable -X theirs --no-edit
+          git rm -rf .github/workflows || true
+          git checkout origin/my-starpilot -- .github/workflows
+          python3 custom/apply_patches.py
+          git add -A
+          git diff --staged --quiet || git commit -m "Apply custom patches on stable"
+          git push origin my-stable
+
+      - name: Merge testing into my-testing
+        run: |
+          git fetch origin my-testing:my-testing || git checkout -b my-testing origin/my-Dom
+          git checkout my-testing
+          git merge upstream/testing -X theirs --no-edit
+          git rm -rf .github/workflows || true
+          git checkout origin/my-starpilot -- .github/workflows
+          python3 custom/apply_patches.py
+          git add -A
+          git diff --staged --quiet || git commit -m "Apply custom patches on testing"
+          git push origin my-testing
