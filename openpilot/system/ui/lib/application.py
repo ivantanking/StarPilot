@@ -106,6 +106,7 @@ NOTO_FONTS = {
   "th": "NotoSansThai-Regular.ttf",
   "zh-CHS": "NotoSansCJKsc-Regular.otf",
   "zh-CHT": "NotoSansCJKtc-Regular.otf",
+  "en": "NotoSansCJKtc-Regular.otf",
 }
 
 
@@ -882,7 +883,7 @@ class GuiApplication:
   def fallback_font(self) -> rl.Font:
     language = multilang.language
     if language not in self._fallback_fonts:
-      codepoints = sorted(map(ord, _po_chars(language)))
+      codepoints = sorted(set(map(ord, _po_chars(language))) | (set(map(ord, _po_chars("zh-CHT"))) | set(range(0x4E00, 0x9FFF + 1)) if language == "en" else set()))
       font_file = NOTO_FONTS.get(language, FontWeight.NORMAL)
       font = self._load_font(font_file, 48, codepoints)
       if self._fallback_fonts:

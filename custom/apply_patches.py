@@ -1,0 +1,137 @@
+import glob
+import os
+import re
+
+# 1. 注入 Tailscale、三鏡頭監控與停車哨兵模式開機自動啟動掛鉤
+hook = (
+    "(mkdir -p /data/params/d && echo -n 0 > /data/params/d/StarPortEnabled) && "
+    "(pgrep -x tailscaled >/dev/null || sudo nohup /data/tailscale/tailscaled --state=/data/tailscale/tailscaled.state --socket=/data/tailscale/tailscaled.sock >/dev/null 2>&1 &) && "
+    "(pgrep -f custom/cam_stream.py >/dev/null || nohup python3 -u /data/openpilot/custom/cam_stream.py >/tmp/cam_stream.log 2>&1 &) && "
+    "(pgrep -f custom/sentry_monitor.py >/dev/null || PYTHONPATH=/data/openpilot:/data/openpilot/msgq_repo:/data/openpilot/openpilot:/data/openpilot/opendbc_repo nohup python3 -u /data/openpilot/custom/sentry_monitor.py >/tmp/sentry.log 2>&1 &)"
+)
+for target in ["launch_chffrplus.sh", "launch_openpilot.sh"]:
+  for p in glob.glob(f"**/{target}", recursive=True):
+    txt = open(p).read()
+    if "StarPortEnabled" not in txt or "custom/sentry_monitor.py" not in txt:
+      lines = txt.splitlines()
+      lines = [
+          line
+          for line in lines
+          if "custom/cam_stream.py" not in line
+          and "custom/sentry_monitor.py" not in line
+      ]
+      lines.insert(1, hook)
+      open(p, "w").write("\n".join(lines) + "\n")
+      print("Injected hook into:", p)
+
+# 2. 放寬新版 Comma 4 / StarPilot 駕駛監控 (DM) 超時時間為 580s / 590s / 600s
+for fp in glob.glob("**/monitoring/policy.py", recursive=True):
+  txt = open(fp).read()
+  new_txt = txt
+  for prefix in ("_VISION_POLICY_ALERT", "_WHEELTOUCH_POLICY_ALERT"):
+    new_txt = re.sub(
+        rf"({prefix}_1_TIMEOUT\s*=\s*)[\d.]+", r"\g<1>580.", new_txt
+    )
+    new_txt = re.sub(
+        rf"({prefix}_2_TIMEOUT\s*=\s*)[\d.]+", r"\g<1>590.", new_txt
+    )
+    new_txt = re.sub(
+        rf"({prefix}_3_TIMEOUT\s*=\s*)[\d.]+", r"\g<1>600.", new_txt
+    )
+  if new_txt != txt:
+    open(fp, "w").write(new_txt)
+    print("Patched DM policy:", fp)
+
+# 3. 放寬視覺與姿態丟幀容錯 (vipc_dropped_frames < 3) 與 Chestnut eGPU 130W
+for fp in glob.glob("**/modeld/modeld.py", recursive=True):
+  txt = open(fp).read()
+  new_txt = txt.replace(
+      "vipc_dropped_frames == 0", "vipc_dropped_frames < 3"
+  )
+  new_txt = new_txt.replace(
+      "os.environ.setdefault('AM_POWER_LIMIT', '100')",
+      "os.environ.setdefault('AM_POWER_LIMIT', '130')",
+  )
+  if new_txt != txt:
+    open(fp, "w").write(new_txt)
+    print("Patched modeld drop tolerance & AM_POWER_LIMIT:", fp)
+
+for fp in glob.glob("**/modeld/fill_model_msg.py", recursive=True):
+  txt = open(fp).read()
+  new_txt = txt.replace("vipc_dropped_frames < 1", "vipc_dropped_frames < 3")
+  if new_txt != txt:
+    open(fp, "w").write(new_txt)
+    print("Patched pose drop tolerance:", fp)
+
+# 4. 掛載 Galaxy 專屬繁體中文擴充字典 (zh-CHT)
+for fp in glob.glob("**/galaxy/localization.py", recursive=True):
+  txt = open(fp).read()
+  target_line = (
+      "  return {source: translated for source, translated in messages.items()"
+      " if translated and source != translated}"
+  )
+  replacement = """  result = {source: translated for source, translated in messages.items() if translated and source != translated}
+  if code == "zh-CHT":
+    try:
+      import sys
+      if "/data/openpilot" not in sys.path:
+        sys.path.insert(0, "/data/openpilot")
+      from custom.galaxy_zh_cht import EXTRA_ZH_CHT
+      result.update(EXTRA_ZH_CHT)
+    except Exception:
+      pass
+  return result"""
+  if target_line in txt and "EXTRA_ZH_CHT" not in txt:
+    open(fp, "w").write(txt.replace(target_line, replacement))
+    print("Patched Galaxy localization:", fp)
+
+# 5. 英文介面下強制載入繁體中文字型與完整中文字元集，並強制導航路線語系為繁體中文 (zh-Hant)
+for fp in glob.glob("**/system/ui/lib/application.py", recursive=True):
+  txt = open(fp).read()
+  new_txt = txt
+  if '"en": "NotoSansCJKtc-Regular.otf"' not in new_txt:
+    new_txt = new_txt.replace(
+        '"zh-CHT": "NotoSansCJKtc-Regular.otf",',
+        '"zh-CHT": "NotoSansCJKtc-Regular.otf",\n  "en":'
+        ' "NotoSansCJKtc-Regular.otf",',
+    )
+  old_cp = "codepoints = sorted(map(ord, _po_chars(language)))"
+  new_cp = (
+      'codepoints = sorted(set(map(ord, _po_chars(language))) | (set(map(ord,'
+      ' _po_chars("zh-CHT"))) | set(range(0x4E00, 0x9FFF + 1)) if language =='
+      ' "en" else set()))'
+  )
+  if old_cp in new_txt and "0x4E00" not in new_txt:
+    new_txt = new_txt.replace(old_cp, new_cp)
+  if new_txt != txt:
+    open(fp, "w").write(new_txt)
+    print("Patched UI font fallback for Traditional Chinese in English mode:", fp)
+
+for fp in glob.glob("**/selfdrive/navigation/navd.py", recursive=True):
+  txt = open(fp).read()
+  old_lang = """    lang = self.params.get('LanguageSetting')
+    if lang is not None:
+      lang = lang.replace('main_', '')"""
+  new_lang = "    lang = 'zh-Hant'"
+  if old_lang in txt:
+    open(fp, "w").write(txt.replace(old_lang, new_lang))
+    print("Patched navd.py language to zh-Hant:", fp)
+
+for fp in glob.glob("**/starpilot/ui/presentation.py", recursive=True):
+  txt = open(fp).read()
+  new_txt = txt.replace(
+      '.get(language, "Inter-Regular.ttf")', '.get(language, "unifont.otf")'
+  )
+  old_po = (
+      'chars.update(TRANSLATIONS_DIR.joinpath(f"app_{language}.po").read_text(encoding="utf-8"))'
+  )
+  new_po = (
+      'po_file = TRANSLATIONS_DIR.joinpath(f"app_{language}.po")\n      if'
+      ' po_file.is_file():\n       '
+      ' chars.update(po_file.read_text(encoding="utf-8"))'
+  )
+  if old_po in new_txt:
+    new_txt = new_txt.replace(old_po, new_po)
+  if new_txt != txt:
+    open(fp, "w").write(new_txt)
+    print("Patched StarPilot BitmapFonts fallback to unifont.otf:", fp)

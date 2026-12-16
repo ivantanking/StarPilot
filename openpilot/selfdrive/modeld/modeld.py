@@ -7,7 +7,7 @@ import gc
 from functools import cached_property
 import os
 os.environ['GMMU'] = '0' # for chestnut fast loading, noop for qcom
-os.environ.setdefault('AM_POWER_LIMIT', '100')
+os.environ.setdefault('AM_POWER_LIMIT', '130')
 from openpilot.starpilot.models.runtime_bridge.runtime import prepare as prepare_model_runtime, selected_legacy
 prepare_model_runtime('driving')
 from tinygrad.device import Buffer, Device
@@ -728,7 +728,7 @@ def main(demo=False):
         receipt_owner.loaded(small_prepared, ModelVariant.SMALL, model_id=small_model.model_id)
       cloudlog.event("jetlinkHandover", state=HOOKS.state(model), handovers=model.handovers)
 
-    published = model_output is not None and vipc_dropped_frames == 0
+    published = model_output is not None and vipc_dropped_frames < 3
     if published:
       modelv2_send = messaging.new_message('modelV2')
       drivingdata_send = messaging.new_message('drivingModelData')
