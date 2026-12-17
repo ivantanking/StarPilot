@@ -31,6 +31,7 @@ class MessageState:
   first_seen_nanos: int = 0
   last_warning_log_nanos: int = 0
   store_history: bool = True
+  require_exact_size: bool = False
 
   _raw_fields: tuple[tuple[int, int, int], ...] = field(init=False, default=())
   _raw_little: bool = field(init=False, default=False)
@@ -62,6 +63,9 @@ class MessageState:
       self.last_warning_log_nanos = last_update_nanos
 
   def parse(self, nanos: int, dat: bytes) -> bool:
+    if self.require_exact_size and len(dat) != self.size:
+      return False
+
     checksum_failed = False
     counter_failed = False
 
@@ -232,12 +236,14 @@ class CANParser:
 
   @property
   def bus_timeout(self) -> bool:
-    ignore_alive = all(s.ignore_alive for s in self.message_states.values())
+    elapsed = self._last_update_nanos - self.last_nonempty_nanos
+    if elapsed <= 0 or all(s.ignore_alive for s in self.message_states.values()):
+      return False
     bus_timeout_threshold = 500 * 1_000_000
     for st in self.message_states.values():
-      if st.timeout_threshold > 0:
-        bus_timeout_threshold = min(bus_timeout_threshold, st.timeout_threshold)
-    return ((self._last_update_nanos - self.last_nonempty_nanos) > bus_timeout_threshold) and not ignore_alive
+      if 0 < st.timeout_threshold < bus_timeout_threshold:
+        bus_timeout_threshold = st.timeout_threshold
+    return elapsed > bus_timeout_threshold
 
   @property
   def can_valid(self) -> bool:
