@@ -3,7 +3,7 @@ import { GxCollapse } from './disclosure.js'
 import { requestJson } from "./startup.js"
 import { GxDialog } from "./dialog.js"
 import { GxState } from "./state.js"
-import { connectionError } from "./polling.js"
+import { abortable, connectionError } from "./polling.js"
 import { reactive, nextTick, defineAsyncComponent } from "../vendor/vue/vue.esm-browser.js"
 import { GalaxySettingRow, settingControl } from "./galaxy-setting-row.js"
 import { closeAlphaWhy } from "./alpha-why.js"
@@ -164,9 +164,9 @@ export class SettingsFeed {
       this.scheduleParkedRefresh()
     }, 4000)
     try {
-      const response = await operation(request.signal)
+      const response = await abortable(request.signal, () => operation(request.signal))
       if (!this.active || generation !== this.generation || request.signal.aborted) return null
-      const accessCode = response.status === 503 ? (await response.clone().json().catch(() => null))?.code : null
+      const accessCode = response.status === 503 ? (await abortable(request.signal, () => response.clone().json().catch(() => null)))?.code : null
       if (!this.active || generation !== this.generation || request.signal.aborted) return null
       if (response.status === 401 || ["access_unavailable", "setup_required"].includes(accessCode)) {
         this.stop()
@@ -179,7 +179,7 @@ export class SettingsFeed {
         throw error
       }
       if (!response.ok) throw new Error(response.status === 503 ? "The device could not read these preferences. Reconnecting automatically…" : "The device could not complete the settings request. Check your connection and try again.")
-      const data = await response.json().catch(() => { throw new Error("Galaxy could not load settings. Refresh to reconnect.") })
+      const data = await abortable(request.signal, () => response.json()).catch(() => { throw new Error("Galaxy could not load settings. Refresh to reconnect.") })
       if (!this.active || generation !== this.generation || request.signal.aborted) return null
       return data
     } catch (error) {
@@ -216,7 +216,7 @@ export class SettingsFeed {
       this.pollTimer = null
       if (this.active && this.generation === generation && !this.pending && !this.request && !this.saving)
         this.load(this.page, { keepData: true, quiet: true })
-    }, this.error ? 3000 : 1500)
+    }, this.error ? 3000 : this.page === "hub" ? 10000 : 1500)
   }
 
   async load(page = this.page, { keepData = page === this.page && this.data !== null, quiet = keepData } = {}) {
@@ -600,7 +600,7 @@ export const SettingsPage = {
         </div>
       <p class="gx-page-description" v-if="state.data?.page === 'data'">Configure cloud services, remote access and data uploads.</p>
       <p class="gx-page-description" v-else-if="initialPage === 'pip'">Choose when to show the camera and adjust its saved crop. Use the crop editor for a live preview.</p>
-      <p class="gx-page-description" v-else-if="(state.data?.page || initialPage) === 'sounds'">Adjust alert and chime volumes. Test alert plays on your comma while offroad; Auto previews a quiet-cabin starting level. Immediate warnings keep their safety volume ramp.</p>
+      <p class="gx-page-description" v-else-if="(state.data?.page || initialPage) === 'sounds'">Adjust alert and chime volumes. Test alert plays on your comma while offroad; Auto previews a quiet-cabin starting level. 0% mutes soft-disable sounds. Emergency warnings remain audible.</p>
       <p class="gx-page-description" v-else-if="(state.data?.page || initialPage) === 'display'">Brightness, screen sleep, and interaction timing.</p>
       <p class="gx-page-description" v-else-if="initialPage === 'lane_change'">Configure lane-change assistance, signal timing, steering pace and following gap.</p>
       <p class="gx-page-description" v-else-if="state.data?.page === 'profiles'">Adjust acceleration, braking and following for each driving personality.</p>

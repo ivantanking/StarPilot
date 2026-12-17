@@ -149,6 +149,7 @@ class CarController(CarControllerBase):
     self.blended_stock_cancel_pending = False
     self.blended_longitudinal = None
     self.blended_previous_lateral = False
+    self.blended_lkas_counter = None
     self.blended_disengage_frame = None
     self.blended_camera_sent_frame = -5
     self.blended_camera_sent_counter = None
@@ -420,8 +421,12 @@ class CarController(CarControllerBase):
           self.blended_camera_sent_counter = None
       elif not factory_blended_standby:
         _projection_packet_index = len(can_sends) if _projection is not None else 0
+        # Panda counts host LKAS frames only, even while the camera handles standby.
+        counter = self.frame if self.blended_lkas_counter is None else self.blended_lkas_counter
+        if hdai_fca and self.CP.alternativeExperience == 32:
+          self.blended_lkas_counter = (counter + 1) % 16
         can_sends.extend(hyundaican.create_lkas11_can_canfd_blended(
-          self.packer, self.frame, self.CP, apply_torque, apply_steer_req, torque_fault, CS.lkas11,
+          self.packer, counter, self.CP, apply_torque, apply_steer_req, torque_fault, CS.lkas11,
           sys_warning, sys_state, CC.enabled, hud_control.leftLaneVisible, hud_control.rightLaneVisible,
           left_lane_warning, right_lane_warning, CS.msg_364))
         if _projection is not None:
@@ -871,7 +876,7 @@ class CarController(CarControllerBase):
             can_sends.extend(hyundaicanfd.create_ioniq6_blindspot_status(self.ioniq6_bsm_counter, status, bus=self.CAN.ECAN))
             self.ioniq6_bsm_counter = (self.ioniq6_bsm_counter + 1) & 0xff
             self.ioniq6_bsm_last_can_ns = can_now_ns
-      elif not ccnc_non_lka and not ev9_long:
+      elif not (ccnc_non_lka or ev9_long or self.CP.flags & HyundaiFlags.CANFD_CAMERA_SCC):
         can_sends.extend(hyundaicanfd.create_fca_warning_light(self.packer, self.CAN, self.frame))
       if self.frame % 2 == 0:
         acc_enabled = CC.enabled
@@ -939,7 +944,8 @@ class CarController(CarControllerBase):
           can_sends.append(hyundaicanfd.create_niro_parked_acc_control(self.packer, self.CAN))
         else:
           can_sends.append(hyundaicanfd.create_acc_control(self.packer, self.CAN, acc_enabled, self.accel_last, accel, stop_request,
-                                                           CC.cruiseControl.override, set_speed_in_units, hud_control, **acc_options))
+                                                           CC.cruiseControl.override, set_speed_in_units, hud_control,
+                                                           camera_scc=bool(self.CP.flags & HyundaiFlags.CANFD_CAMERA_SCC), **acc_options))
         self.accel_last = accel
     else:
       # button presses
