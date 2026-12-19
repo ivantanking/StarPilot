@@ -815,7 +815,7 @@ class NavigationOwner:
     except BudgetExhausted as error:
       raise ValidationError(str(error)) from None
     data = response_json(self.session, 'https://api.mapbox.com/search/geocode/v6/forward',
-                         {'q': query.strip(), 'access_token': token, 'limit': 8, 'autocomplete': 'false', 'permanent': 'false', **self._search_context()})
+                         {'q': query.strip() if '台灣' in query else '台灣 ' + query.strip(), 'access_token': token, 'language': 'zh-Hant', 'country': 'tw', 'limit': 8, 'autocomplete': 'false', 'permanent': 'false', **self._search_context()})
     results = []
     features = data.get('features')
     if not isinstance(features, list):
@@ -930,7 +930,7 @@ class NavigationOwner:
       results = self._google_suggest(entry, current, query, search_id, context) if entry['provider'] == 'google' else None
       if results is None:
         data = response_json(self.session, 'https://api.mapbox.com/search/searchbox/v1/suggest',
-                             {'q':query.strip(), 'access_token':current['token'], 'session_token':entry['session'],
+                             {'q':query.strip() if '台灣' in query else '台灣 ' + query.strip(), 'access_token':current['token'], 'language':'zh-Hant', 'country':'tw', 'session_token':entry['session'],
                               'types':','.join(sorted(AUTOCOMPLETE_TYPES)) if autocomplete else 'poi', 'limit':8, **context})
         suggestions = data.get('suggestions')
         if not isinstance(suggestions, list):
