@@ -126,7 +126,7 @@ def shared_gui_fonts(directory: Path | None = None) -> dict[str, rl.Font]:
 
 # Each language's own script; the rest use Inter.
 LANGUAGE_FONTS = {"ja": "NotoSansCJKjp-Regular.otf", "ko": "NotoSansCJKkr-Regular.otf",
-                  "zh-CHS": "NotoSansCJKsc-Regular.otf", "zh-CHT": "NotoSansCJKtc-Regular.otf",
+                  "zh-CHS": "NotoSansCJKsc-Regular.otf", "zh-CHT": "NotoSansCJKtc-Regular.otf", "en": "NotoSansCJKtc-Regular.otf",
                   "th": "NotoSansThai-Regular.ttf"}
 
 
