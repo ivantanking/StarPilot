@@ -156,3 +156,21 @@ for fp in glob.glob("**/starpilot/ui/presentation.py", recursive=True):
   if new_txt != txt:
     open(fp, "w").write(new_txt)
     print("Patched StarPilot BitmapFonts fallback to unifont.otf:", fp)
+
+# 6. 導航地址搜尋：Mapbox 查詢帶繁中語言與台灣國家限制，
+#    查詢字串自動補「台灣」前綴，台灣門牌地址才搜得到。
+for fp in glob.glob("**/starpilot/navigation/owner.py", recursive=True):
+  txt = open(fp).read()
+  new_txt = txt.replace(
+      "{'q': query.strip(), 'access_token': token,",
+      "{'q': query.strip() if '台灣' in query else '台灣 ' + query.strip(),"
+      " 'access_token': token, 'language': 'zh-Hant', 'country': 'tw',",
+  )
+  new_txt = new_txt.replace(
+      "{'q':query.strip(), 'access_token':current['token'],",
+      "{'q':query.strip() if '台灣' in query else '台灣 ' + query.strip(),"
+      " 'access_token':current['token'], 'language':'zh-Hant', 'country':'tw',",
+  )
+  if new_txt != txt:
+    open(fp, "w").write(new_txt)
+    print("Patched navigation search for Taiwan addresses:", fp)
