@@ -131,6 +131,12 @@ for fp in glob.glob("**/starpilot/ui/presentation.py", recursive=True):
         '"zh-CHT": "NotoSansCJKtc-Regular.otf", "en":'
         ' "NotoSansCJKtc-Regular.otf",',
     )
+    # my-Dom 的 zh-CHT 是 unifont.otf 變體，改掛在 zh-Hant 那一行後面
+    if '"en": "NotoSansCJKtc-Regular.otf"' not in new_txt:
+      new_txt = new_txt.replace(
+          '"zh-Hant": "unifont.otf",',
+          '"zh-Hant": "unifont.otf", "en": "NotoSansCJKtc-Regular.otf",',
+      )
   old_po = (
       'chars.update(TRANSLATIONS_DIR.joinpath(f"app_{language}.po").read_text(encoding="utf-8"))'
   )
