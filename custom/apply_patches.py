@@ -175,13 +175,18 @@ for fp in glob.glob("**/starpilot/navigation/owner.py", recursive=True):
     open(fp, "w").write(new_txt)
     print("Patched navigation search for Taiwan addresses:", fp)
 
-# 7. Apple Maps 短連結分享：跟隨 maps.apple/p/ 重新導向到 maps.apple.com，
-#    回傳連結含 coordinate/address 參數，既有解析器即可取出目的地。
+# 7. Apple Maps 短連結分享：跟隨 maps.apple/p/ 地點與 maps.apple/r/ 路線短連結，
+#    重新導向到 maps.apple.com；回傳連結含 coordinate/address/destination 參數，
+#    既有解析器即可取出目的地。路線連結只取 destination，不取 source。
 for fp in glob.glob("**/starpilot/navigation/owner.py", recursive=True):
   txt = open(fp).read()
   new_txt = txt.replace(
       r"SHORT_MAP_LINK = re.compile(r'https://(?:maps\.app\.goo\.gl|goo\.gl/maps)/[A-Za-z0-9_-]{1,64}')",
+      r"SHORT_MAP_LINK = re.compile(r'https://(?:maps\.app\.goo\.gl|goo\.gl/maps|maps\.apple/[pr])/[A-Za-z0-9_~-]{1,128}')",
+  )
+  new_txt = new_txt.replace(
       r"SHORT_MAP_LINK = re.compile(r'https://(?:maps\.app\.goo\.gl|goo\.gl/maps|maps\.apple/p)/[A-Za-z0-9_-]{1,64}')",
+      r"SHORT_MAP_LINK = re.compile(r'https://(?:maps\.app\.goo\.gl|goo\.gl/maps|maps\.apple/[pr])/[A-Za-z0-9_~-]{1,128}')",
   )
   new_txt = new_txt.replace(
       r"GOOGLE_MAP_HOST = re.compile(r'(?:maps\.app\.goo\.gl|goo\.gl|(?:[a-z0-9-]+\.)*google\.com)')",
