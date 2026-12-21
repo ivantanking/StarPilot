@@ -182,15 +182,20 @@ for fp in glob.glob("**/starpilot/navigation/owner.py", recursive=True):
   txt = open(fp).read()
   new_txt = txt.replace(
       r"SHORT_MAP_LINK = re.compile(r'https://(?:maps\.app\.goo\.gl|goo\.gl/maps)/[A-Za-z0-9_-]{1,64}')",
-      r"SHORT_MAP_LINK = re.compile(r'https://(?:maps\.app\.goo\.gl|goo\.gl/maps|maps\.apple/[pr])/[A-Za-z0-9_~-]{1,128}')",
+      r"SHORT_MAP_LINK = re.compile(r'https://(?:maps\.app\.goo\.gl|goo\.gl/maps|maps\.apple/[pr])/[A-Za-z0-9_.~-]{1,128}')",
   )
   new_txt = new_txt.replace(
       r"SHORT_MAP_LINK = re.compile(r'https://(?:maps\.app\.goo\.gl|goo\.gl/maps|maps\.apple/p)/[A-Za-z0-9_-]{1,64}')",
-      r"SHORT_MAP_LINK = re.compile(r'https://(?:maps\.app\.goo\.gl|goo\.gl/maps|maps\.apple/[pr])/[A-Za-z0-9_~-]{1,128}')",
+      r"SHORT_MAP_LINK = re.compile(r'https://(?:maps\.app\.goo\.gl|goo\.gl/maps|maps\.apple/[pr])/[A-Za-z0-9_.~-]{1,128}')",
   )
   new_txt = new_txt.replace(
       r"GOOGLE_MAP_HOST = re.compile(r'(?:maps\.app\.goo\.gl|goo\.gl|(?:[a-z0-9-]+\.)*google\.com)')",
       r"GOOGLE_MAP_HOST = re.compile(r'(?:maps\.app\.goo\.gl|goo\.gl|(?:[a-z0-9-]+\.)*google\.com|maps\.apple(?:\.com)?)')",
+  )
+  # Apple 短連結 token 可能含點號（例如 wUD9pN.GUgd56F），舊 patch 版本升級用
+  new_txt = new_txt.replace(
+      r"SHORT_MAP_LINK = re.compile(r'https://(?:maps\.app\.goo\.gl|goo\.gl/maps|maps\.apple/[pr])/[A-Za-z0-9_~-]{1,128}')",
+      r"SHORT_MAP_LINK = re.compile(r'https://(?:maps\.app\.goo\.gl|goo\.gl/maps|maps\.apple/[pr])/[A-Za-z0-9_.~-]{1,128}')",
   )
   if new_txt != txt:
     open(fp, "w").write(new_txt)
