@@ -49,6 +49,17 @@ def get_low_voltage_mv():
         pass
     return LOW_VOLTAGE_MV
 
+def get_record_seconds():
+    """讀取自選錄影秒數 (/data/tailscale/sentry_record.txt)，限制 5~120 秒，預設 15 秒"""
+    rcfg = "/data/tailscale/sentry_record.txt"
+    try:
+        if os.path.exists(rcfg):
+            val = int(float(open(rcfg).read().strip()))
+            return max(5, min(120, val))
+    except Exception:
+        pass
+    return RECORD_SECONDS
+
 def get_accel_threshold():
     """直接同步三鏡頭監看網頁 (/data/tailscale/sentry_sens.txt) 的震動靈敏度設定"""
     scfg = "/data/tailscale/sentry_sens.txt"
@@ -245,6 +256,7 @@ def capture_photo_and_record_video(delta, voltage_mv):
             print("讀取鏡頭影像逾時")
             return
 
+        record_seconds = get_record_seconds()
         timestamp = time.strftime("%Y%m%d_%H%M%S")
         img_path = os.path.join(SNAPSHOT_DIR, f"sentry_{timestamp}.jpg")
         cv2.imwrite(img_path, first_frame, [int(cv2.IMWRITE_JPEG_QUALITY), 85])
@@ -255,7 +267,7 @@ def capture_photo_and_record_video(delta, voltage_mv):
             f"震動強度: {delta:.3f} m/s²\n"
             f"電瓶電壓: {voltage_mv/1000:.2f}V\n"
             f"時間: {time.strftime('%Y-%m-%d %H:%M:%S')}\n"
-            f"正在背景錄製 {RECORD_SECONDS} 秒現場影片..."
+            f"正在背景錄製 {record_seconds} 秒現場影片..."
         )
         send_media_alert("ES300h 停車哨兵警報", msg_photo, file_path=img_path, is_video=False, priority="urgent")
 
@@ -269,12 +281,13 @@ def capture_photo_and_record_video(delta, voltage_mv):
         fps = 15.0
         video_writer = cv2.VideoWriter(video_path, fourcc, fps, (out_w, out_h))
 
-        print(f"開始錄製 {RECORD_SECONDS} 秒雙鏡頭哨兵影片 ({out_w}x{out_h}): {video_path}")
+        print(f"開始錄製 {record_seconds} 秒雙鏡頭哨兵影片 ({out_w}x{out_h}): {video_path}")
         start_rec = time.time()
         frame_interval = 1.0 / fps
         last_write = 0
+        frames_written = 0
 
-        while time.time() - start_rec < RECORD_SECONDS and not is_car_on:
+        while time.time() - start_rec < record_seconds and not is_car_on:
             now_t = time.time()
             if now_t - last_write >= frame_interval:
                 frame, last_cabin = get_combined_frame(client_wide, client_cabin, target_w, last_cabin)
@@ -282,7 +295,11 @@ def capture_photo_and_record_video(delta, voltage_mv):
                     last_write = now_t
                     if frame.shape[0] != out_h or frame.shape[1] != out_w:
                         frame = cv2.resize(frame, (out_w, out_h))
-                    video_writer.write(frame)
+                    # 依經過時間補幀，確保影片長度等於所選秒數
+                    expected = int((now_t - start_rec) * fps) + 1
+                    for _ in range(max(1, expected - frames_written)):
+                        video_writer.write(frame)
+                        frames_written += 1
             else:
                 time.sleep(0.01)
 
@@ -290,7 +307,7 @@ def capture_photo_and_record_video(delta, voltage_mv):
         video_writer = None
         print("雙鏡頭影片錄製完成，準備推播至手機...")
 
-        msg_video = f"ES300h 現場錄影存證 ({cam_desc} / {RECORD_SECONDS}秒)\n時間: {time.strftime('%Y-%m-%d %H:%M:%S')}"
+        msg_video = f"ES300h 現場錄影存證 ({cam_desc} / {record_seconds}秒)\n時間: {time.strftime('%Y-%m-%d %H:%M:%S')}"
         send_media_alert("ES300h 哨兵錄影存證", msg_video, file_path=video_path, is_video=True, priority="high")
         cleanup_old_files()
 
