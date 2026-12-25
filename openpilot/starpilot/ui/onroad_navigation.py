@@ -40,7 +40,7 @@ def _overlaps_slc_actions(rect, profile, state) -> bool:
 
 def arrival_time(remaining_seconds: float, now: datetime) -> str:
   arrival = now + timedelta(seconds=max(0, remaining_seconds))
-  return arrival.strftime('%I:%M %p').lstrip('0')
+  return ('下午 ' if arrival.hour >= 12 else '上午 ') + arrival.strftime('%I:%M').lstrip('0')
 
 
 SOURCE_MARK = rl.Color(160, 126, 220, 230)
