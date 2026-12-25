@@ -228,3 +228,14 @@ for fp in glob.glob("**/starpilot/ui/onroad_navigation.py", recursive=True):
   if new_txt != txt:
     open(fp, "w").write(new_txt)
     print("Patched navigation ETA/Then labels:", fp)
+
+
+# 到達時間 AM/PM 改上午/下午
+for fp in glob.glob("**/starpilot/ui/onroad_navigation.py", recursive=True):
+  txt = open(fp).read()
+  new_txt = txt.replace(
+      "return arrival.strftime('%I:%M %p').lstrip('0')",
+      "return ('下午 ' if arrival.hour >= 12 else '上午 ') + arrival.strftime('%I:%M').lstrip('0')")
+  if new_txt != txt:
+    open(fp, "w").write(new_txt)
+    print("Patched arrival AM/PM:", fp)
