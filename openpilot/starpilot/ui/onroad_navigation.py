@@ -370,7 +370,7 @@ class NavigationCard:
       return
     top = rect.y + header
     now = self.clock()
-    eta = f'ETA {arrival_time(nav.remaining_seconds, now)}' if now is not None else ''
+    eta = f'預計 {arrival_time(nav.remaining_seconds, now)}' if now is not None else ''
     right = rect.x + rect.width - padding
     bar_center = rect.y + rect.height - (11 if compact else 21)
     eta_size = 19 if compact else 32
@@ -421,7 +421,7 @@ class NavigationCard:
     gap = nav.then_distance_m - nav.distance_m
     if not 1 < gap <= THEN_MAX_GAP_M:
       return
-    label = 'Then'
+    label = '接著'
     label_width = self.fonts.measure(label, FontRole.SEMI_BOLD, size - 4).width
     chip = rl.Rectangle(x, y - 4, label_width + size + 28, size + 8)
     rl.draw_rectangle_rounded(chip, .5, 8, self._fade(rl.Color(44, 37, 70, 255)))
