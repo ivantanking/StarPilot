@@ -826,3 +826,12 @@ msgstr ""
 #: openpilot/selfdrive/ui/layouts/settings/toggles.py
 msgid "Max speed when engaging openpilot. If you are already driving faster, your current speed is used. Resume restores the previous max speed. Changes apply the next time you engage."
 msgstr ""
+
+msgid "ETA"
+msgstr "預計到達"
+
+msgid "ETA {}"
+msgstr "預計 {} 到達"
+
+msgid "Then"
+msgstr "接著"
