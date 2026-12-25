@@ -209,3 +209,12 @@ for fp in glob.glob("**/navigation/google_routes.py", recursive=True):
   if new_txt != txt:
     open(fp, "w").write(new_txt)
     print("Patched Google directions language:", fp)
+
+
+# 導航 ETA / Then 繁中翻譯（zh-CHT 缺這三條）
+for fp in glob.glob("**/translations/app_zh-CHT.po", recursive=True):
+  txt = open(fp).read()
+  if 'msgid "ETA {}"' not in txt:
+    txt = txt.rstrip("\n") + "\n\nmsgid \"ETA\"\nmsgstr \"預計到達\"\n\nmsgid \"ETA {}\"\nmsgstr \"預計 {} 到達\"\n\nmsgid \"Then\"\nmsgstr \"接著\"\n"
+    open(fp, "w").write(txt)
+    print("Patched zh-CHT ETA/Then:", fp)
