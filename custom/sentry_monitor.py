@@ -208,6 +208,75 @@ def get_combined_frame(client_wide, client_cabin, target_w=960, last_cabin_img=N
         return combined, last_cabin_img
     return img_wide, None
 
+def get_prerecord_seconds():
+    """讀取預錄秒數 (/data/tailscale/sentry_prerecord.txt)：0=關閉省電，5 或 10 秒"""
+    pcfg = "/data/tailscale/sentry_prerecord.txt"
+    try:
+        if os.path.exists(pcfg):
+            val = int(float(open(pcfg).read().strip()))
+            return val if val in (0, 5, 10) else 0
+    except Exception:
+        pass
+    return 0
+
+# 預錄環形緩衝：list of (時間, JPEG bytes)，由緩衝執行緒維護
+pre_buffer = []
+pre_buffer_lock = threading.Lock()
+pre_thread = None
+pre_stop = threading.Event()
+pre_camerad_proc = None
+
+def _prerecord_loop():
+    """警戒期間持續抓雙鏡畫面存入緩衝；預錄關閉或上車發動時結束並關相機省電"""
+    global pre_camerad_proc
+    client_wide = client_cabin = None
+    last_cabin = None
+    try:
+        if not is_camerad_running():
+            pre_camerad_proc = subprocess.Popen(
+                ["/data/openpilot/openpilot/system/camerad/camerad"],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            time.sleep(2.5)
+        client_wide = VisionIpcClient("camerad", VisionStreamType.VISION_STREAM_WIDE_ROAD, True)
+        if not client_wide.connect(False):
+            return
+        if DUAL_CAM_MODE:
+            client_cabin = VisionIpcClient("camerad", VisionStreamType.VISION_STREAM_CABIN, True)
+            if not client_cabin.connect(False):
+                client_cabin = None
+        while not pre_stop.is_set() and not is_car_on:
+            pre_sec = get_prerecord_seconds()
+            if pre_sec <= 0:
+                break
+            frame, last_cabin = get_combined_frame(client_wide, client_cabin, 960, last_cabin)
+            if frame is not None:
+                ok, jpg = cv2.imencode(".jpg", frame, [int(cv2.IMWRITE_JPEG_QUALITY), 70])
+                if ok:
+                    now_t = time.time()
+                    with pre_buffer_lock:
+                        pre_buffer.append((now_t, jpg.tobytes()))
+                        # 只保留預錄秒數內的畫面，舊的丟掉
+                        while pre_buffer and now_t - pre_buffer[0][0] > pre_sec:
+                            pre_buffer.pop(0)
+            time.sleep(0.08)
+    except Exception as e:
+        print(f"預錄緩衝錯誤: {e}")
+    finally:
+        with pre_buffer_lock:
+            pre_buffer.clear()
+        if pre_camerad_proc is not None:
+            pre_camerad_proc.terminate()
+            pre_camerad_proc = None
+
+def ensure_prerecord_running():
+    """預錄開啟且緩衝執行緒未跑時啟動它"""
+    global pre_thread
+    if get_prerecord_seconds() > 0 and (pre_thread is None or not pre_thread.is_alive()):
+        pre_stop.clear()
+        pre_thread = threading.Thread(target=_prerecord_loop, daemon=True)
+        pre_thread.start()
+        print("[哨兵預錄] 已啟動震動前畫面緩衝")
+
 def capture_photo_and_record_video(delta, voltage_mv):
     """
     1. 瞬間抓拍一張「前廣角 + 車內」雙鏡頭拼接 JPG 並立刻推播
@@ -281,6 +350,24 @@ def capture_photo_and_record_video(delta, voltage_mv):
         fps = 15.0
         video_writer = cv2.VideoWriter(video_path, fourcc, fps, (out_w, out_h))
 
+        # 取出預錄段（震動前畫面），先寫入影片，後段接著錄
+        with pre_buffer_lock:
+            pre_frames = list(pre_buffer)
+            pre_buffer.clear()
+        if pre_frames:
+            print(f"寫入預錄段 {len(pre_frames)} 幀（震動前畫面）")
+            base_t = pre_frames[0][0]
+            written = 0
+            for ts, jpg in pre_frames:
+                img = cv2.imdecode(np.frombuffer(jpg, dtype=np.uint8), cv2.IMREAD_COLOR)
+                if img is None:
+                    continue
+                if img.shape[0] != out_h or img.shape[1] != out_w:
+                    img = cv2.resize(img, (out_w, out_h))
+                expected = int((ts - base_t) * fps) + 1
+                for _ in range(max(1, expected - written)):
+                    video_writer.write(img)
+                    written += 1
         print(f"開始錄製 {record_seconds} 秒雙鏡頭哨兵影片 ({out_w}x{out_h}): {video_path}")
         start_rec = time.time()
         frame_interval = 1.0 / fps
@@ -386,6 +473,7 @@ def main():
         if is_armed and (now - last_sensord_check > 5.0):
             last_sensord_check = now
             ensure_sensord_running()
+            ensure_prerecord_running()
 
         if sm.updated['accelerometer']:
             acc = sm['accelerometer'].acceleration.v
