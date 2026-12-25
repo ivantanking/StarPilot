@@ -200,3 +200,12 @@ for fp in glob.glob("**/starpilot/navigation/owner.py", recursive=True):
   if new_txt != txt:
     open(fp, "w").write(new_txt)
     print("Patched Apple Maps short link sharing:", fp)
+
+
+# Google 路線轉向指示改繁體中文（上游寫死 en-US）
+for fp in glob.glob("**/navigation/google_routes.py", recursive=True):
+  txt = open(fp).read()
+  new_txt = txt.replace('"languageCode": "en-US"', '"languageCode": "zh-TW"')
+  if new_txt != txt:
+    open(fp, "w").write(new_txt)
+    print("Patched Google directions language:", fp)
