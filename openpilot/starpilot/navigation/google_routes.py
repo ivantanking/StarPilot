@@ -191,7 +191,7 @@ def request_body(position, destination: dict, bearing: float | None, exclusions:
   origin = {"location": location}
   return {"origin": origin, "destination": {"location": {"latLng": {"latitude": destination["latitude"], "longitude": destination["longitude"]}}},
           "travelMode": "DRIVE", "routingPreference": "TRAFFIC_AWARE" if traffic else "TRAFFIC_UNAWARE",
-          "computeAlternativeRoutes": alternatives, "languageCode": "en-US",
+          "computeAlternativeRoutes": alternatives, "languageCode": "zh-TW",
           "polylineQuality": "HIGH_QUALITY",
           "routeModifiers": {AVOID[name]: True for name in exclusions if name in AVOID}}
 
