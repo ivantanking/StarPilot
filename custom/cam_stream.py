@@ -34,7 +34,7 @@ SNAP_DIR = "/data/media/0/snaps"
 os.makedirs(SNAP_DIR, exist_ok=True)
 os.makedirs("/data/tailscale", exist_ok=True)
 
-CFG, VCFG, SCFG, RCFG = "/data/tailscale/sleep_sec.txt", "/data/tailscale/low_v.txt", "/data/tailscale/sentry_sens.txt", "/data/tailscale/sentry_record.txt"
+CFG, VCFG, SCFG, RCFG, PCFG = "/data/tailscale/sleep_sec.txt", "/data/tailscale/low_v.txt", "/data/tailscale/sentry_sens.txt", "/data/tailscale/sentry_record.txt", "/data/tailscale/sentry_prerecord.txt"
 sleep_sec = float(open(CFG).read().strip()) if os.path.exists(CFG) else 10.0
 low_v = float(open(VCFG).read().strip()) if os.path.exists(VCFG) else 11.4
 sentry_sens = float(open(SCFG).read().strip()) if os.path.exists(SCFG) else 0.20
