@@ -218,3 +218,13 @@ for fp in glob.glob("**/translations/app_zh-CHT.po", recursive=True):
     txt = txt.rstrip("\n") + "\n\nmsgid \"ETA\"\nmsgstr \"預計到達\"\n\nmsgid \"ETA {}\"\nmsgstr \"預計 {} 到達\"\n\nmsgid \"Then\"\nmsgstr \"接著\"\n"
     open(fp, "w").write(txt)
     print("Patched zh-CHT ETA/Then:", fp)
+
+
+# 導航畫面 ETA / Then 標籤改中文（上游寫死英文）
+for fp in glob.glob("**/starpilot/ui/onroad_navigation.py", recursive=True):
+  txt = open(fp).read()
+  new_txt = txt.replace("eta = f'ETA {arrival_time", "eta = f'預計 {arrival_time")
+  new_txt = new_txt.replace("label = 'Then'", "label = '接著'")
+  if new_txt != txt:
+    open(fp, "w").write(new_txt)
+    print("Patched navigation ETA/Then labels:", fp)
