@@ -138,7 +138,9 @@ def _qualified(ctx: AuthorityContext, group: str, *, params=None) -> bool:
       return bool((cp.openpilotLongitudinalControl or ctx.configuration_longitudinal) and not cp.notCar and not cp.dashcamOnly and not cp.passive)
     if group == "slc":
       from openpilot.starpilot.car.hyundai.software_cruise_settings import slc_configurable
-      return bool((cp.openpilotLongitudinalControl or ctx.configuration_longitudinal or slc_configurable(cp, params)) and
+      from openpilot.starpilot.car.hyundai.stock_slc_settings import slc_configurable as stock_slc_configurable
+      return bool((cp.openpilotLongitudinalControl or ctx.configuration_longitudinal or slc_configurable(cp, params) or
+                   (cp.carFingerprint == "HYUNDAI_I30_2026" and stock_slc_configurable(cp, params))) and
                   not cp.notCar and not cp.dashcamOnly and not cp.passive)
     if group == "long":
       return bool((cp.openpilotLongitudinalControl or ctx.configuration_longitudinal) and
@@ -689,6 +691,14 @@ class SettingsGateway:
         self._read = (ctx, self.clock() + READ_CONTEXT_TTL)
       return ctx
 
+  def navigation_setup(self) -> dict:
+    from openpilot.starpilot.lateral.auto_lane_change import steering_capable
+    from openpilot.starpilot.navigation.nav_model_feed import enabled
+    from openpilot.starpilot.navigation.blind_spot import blind_spot_sensors
+    ctx = self._read_context()
+    return {"enabled": enabled(self.params), "parked": bool(ctx.parked), "supported": steering_capable(ctx.cp) if ctx.cp is not None else None,
+            "blindSpot": blind_spot_sensors(ctx.cp) if ctx.cp is not None else None}
+
   def _child_pages(self, ctx: AuthorityContext) -> dict:
     """Sub-menu pages built for badges and visibility, kept briefly for the same vehicle state."""
     if not self.share_reads:
@@ -766,7 +776,7 @@ class SettingsGateway:
   def _power_owner(self, ctx: AuthorityContext, *, live: bool = False,
                    session_valid: Callable[[], bool] = lambda: True) -> PowerOwner:
     parked = self._same_vehicle_authority(ctx, live=live, session_valid=session_valid, parked_only=True)
-    return PowerOwner(self.params, parked)
+    return PowerOwner(self.params, parked, vehicle_params=lambda: ctx.cp)
 
   def _display_owner(self, ctx: AuthorityContext, *, live: bool = False,
                      session_valid: Callable[[], bool] = lambda: True) -> DisplayOwner:
