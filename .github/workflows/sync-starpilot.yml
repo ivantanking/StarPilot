@@ -2,7 +2,7 @@ name: Sync All StarPilot Branches
 
 on:
   schedule:
-    - cron: '0 */2 * * *' # 每 2 小時自動檢查更新一次
+    - cron: '17 */2 * * *' # 每 2 小時自動檢查更新一次
   workflow_dispatch:       # 支援手動點擊立即執行
 
 permissions:
