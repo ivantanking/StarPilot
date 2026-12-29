@@ -21,7 +21,20 @@ MODULE_API = "openpilot/starpilot/galaxy/module_api.py"
 MANAGER = "openpilot/system/manager/manager.py"
 
 
+def handler_path(manifest):
+  if not re.fullmatch("[0-9a-f]{64}", manifest):
+    raise ValueError("Invalid handler manifest")
+  return MODULE_API[:-3] + "_" + manifest + ".py"
+
+
+def is_handler(path):
+  return path == MODULE_API or bool(re.fullmatch(re.escape(MODULE_API[:-3]) + r"_[0-9a-f]{64}[.]py", path))
+
+
 def supported(path, firmware):
+  from openpilot.starpilot.software import zerog_policy as policy
+  if policy.protected(path) or (path != MODULE_API and is_handler(path)):
+    return False
   if path.startswith(registry.TESTS):
     return firmware and bool(re.fullmatch(r"test_[a-z][a-z0-9_]{0,47}[.]py", path.removeprefix(registry.TESTS)))
   if (not all(re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9._-]{0,79}", part) for part in path.split("/")) or
@@ -53,7 +66,7 @@ def check_board(original, proposed):
     flag = rb"GET_FLAG\(param, [A-Z][A-Z0-9_]*\)"
     branch = (rb"    case SAFETY_([A-Z][A-Z0-9_]*):\n" +
               rb"      set_intercept_relay\(true, false\);\n      heartbeat_counter = 0U;\n      heartbeat_lost = false;\n" +
-              rb"(?:      // [A-Za-z0-9 _.,:;()/-]{1,180}\n)?"
+              rb"(?:      // [A-Za-z0-9 _.,:;()/-]{1,180}\n)?" +
               rb"      if \(" + flag + rb"(?: && !?" + flag + rb")*\) \{\n" +
               rb"        current_board->set_can_mode\(CAN_MODE_OBD_CAN2\);\n      \} else \{\n" +
               rb"        current_board->set_can_mode\(CAN_MODE_NORMAL\);\n      \}\n      can_silent = false;\n      break;\n")
@@ -75,17 +88,54 @@ def check_replacement(path, original, proposed):
       raise ValueError("Keep ZeroG startup confirmation in manager")
 
 
+class InvalidHandler(ValueError):
+  def __init__(self, path):
+    super().__init__("Use a synchronous handle(action, data) function in module_api.py.")
+    self.path = path
+
+
+def check_handler_source(path, raw):
+  # Catch a plain definition in the catalog and before a full build. A decorator
+  # or a later assignment can replace the function, so leave those to preflight.
+  import ast
+  for node in reversed(ast.parse(raw).body):
+    if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) or node.decorator_list:
+      return
+    if node.name == "handle":
+      args = node.args
+      positional = len(args.posonlyargs) + len(args.args)
+      if (isinstance(node, ast.AsyncFunctionDef) or positional - len(args.defaults) > 2 or
+          (positional < 2 and not args.vararg) or None in args.kw_defaults):
+        raise InvalidHandler(path)
+      return
+
+
+def check_handler(path, handle):
+  # Check the exact call shape without triggering a module action during installation.
+  import inspect
+  if not callable(handle):
+    raise InvalidHandler(path)
+  for fn in (handle, handle.__call__):
+    if inspect.iscoroutinefunction(fn) or inspect.isasyncgenfunction(fn) or inspect.isgeneratorfunction(fn):
+      raise InvalidHandler(path)
+  try:
+    inspect.signature(handle).bind("action", {})
+  except (TypeError, ValueError) as error:
+    raise InvalidHandler(path) from error
+
+
 def check_processes(processes, changed):
   # Import changed process entry points without starting the processes or connecting to the vehicle.
   entries = {p.module for p in processes if getattr(p, "module", None)}
   for path in changed:
     name = path.removesuffix(".py").replace("/", ".")
-    if name in entries or controller(path) or path == MODULE_API:
+    if name in entries or controller(path) or is_handler(path):
       module = import_module(name)
       if Path(module.__file__).resolve() != Path.cwd() / path:
         raise ValueError("Wrong system package import for " + name)
-      entry = "handle" if path == MODULE_API else "main"
-      if (name in entries or "/lib/" not in path) and not callable(getattr(module, entry, None)):
+      if is_handler(path):
+        check_handler(path, getattr(module, "handle", None))
+      elif (name in entries or "/lib/" not in path) and not callable(getattr(module, "main", None)):
         raise ValueError("Missing process entry point for " + name)
 
 
@@ -135,7 +185,9 @@ def digest(directory):
 
 if __name__ == "__main__":
   # A fresh worker for each request. Module errors must not take down the Galaxy server.
-  from openpilot.starpilot.galaxy.module_api import handle
+  handler = os.environ.get("STARPILOT_ZEROG_HANDLER")
+  path = handler_path(handler) if handler else MODULE_API
+  handle = import_module(path[:-3].replace("/", ".")).handle
   directory = Path(sys.argv[1])
   request = json.loads((directory / "input").read_bytes())
   result = handle(request["action"], request["data"])

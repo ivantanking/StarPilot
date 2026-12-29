@@ -19,10 +19,22 @@ CACHE = "store-v1.json"
 
 
 def download():
+  from openpilot.starpilot.software.zerog_policy import Connection, CONNECTION
+  connection = Connection()
+  if not connection.allowed():
+    raise ValueError(CONNECTION)
   with urlopen(URL, timeout=6) as response:
     if not response.geturl().startswith("https://"):
       raise ValueError("Insecure catalog redirect")
-    return response.read(MAX_SIZE + 1)
+    data = bytearray()
+    while connection.allowed():
+      chunk = response.read(min(65536, MAX_SIZE + 1 - len(data)))
+      if not chunk:
+        return bytes(data)
+      data.extend(chunk)
+      if len(data) > MAX_SIZE:
+        raise ValueError("Catalog too large")
+    raise ValueError(CONNECTION)
 
 
 def verify(raw):
@@ -31,13 +43,13 @@ def verify(raw):
   from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
   from openpilot.starpilot.galaxy import zerog as zg
 
-  zg.require(len(raw) <= MAX_SIZE, "Store catalog too large")
+  zg.require(len(raw) <= MAX_SIZE, "ZeroG catalog too large")
   data = zg.decode(raw)
   signature = bytes.fromhex(data.pop("signature"))
   try:
     Ed25519PublicKey.from_public_bytes(PUBLIC_KEY).verify(signature, zg.encode(data))
   except InvalidSignature:
-    raise zg.Invalid("Invalid store signature") from None
+    raise zg.Invalid("Invalid catalog signature") from None
   revision = data["revision"]
   zg.require(data["schema"] == 1 and type(revision) is int and revision > 0)
   zg.require(type(data["sources"]) is list and len(data["sources"]) <= 128)
@@ -46,7 +58,7 @@ def verify(raw):
     host, project, branch = zg.source_ref(row["host"], row["project"] + "@" + row["branch"])
     sid = trust.key(host, project, branch)
     zg.require(branch and sid not in sources and re.fullmatch(zg.REV, row["commit"]))
-    source = dict(host=host, project=project, branch=branch, commit=row["commit"], id=sid)
+    source = {"host": host, "project": project, "branch": branch, "commit": row["commit"], "id": sid}
     sources[sid] = zg.parse_catalog(source, row["index"])
     pins = {}
     for pkg in source["packages"]:
@@ -57,7 +69,7 @@ def verify(raw):
         base64.b64decode(image.split(",", 1)[1], validate=True)
       pkg["pictures"] = images
       pins[pkg["id"]] = {"version": pkg["version"], "sha256": pkg["manifest"]}
-    entries.append(dict(host=host, project=project, branch=branch, commit=row["commit"], packages=pins))
+    entries.append({"host": host, "project": project, "branch": branch, "commit": row["commit"], "packages": pins})
   return sources, entries, revision
 
 
@@ -69,7 +81,7 @@ def load(root: Path):
     if stat.S_ISREG(info.st_mode) and info.st_size <= MAX_SIZE:
       raw = cache.read_bytes()
       catalog = verify(raw)
-      return (*catalog, not 0 <= time.time() - info.st_mtime < REFRESH_SECONDS)
+      return (*catalog, not 0 <= time.time() - info.st_mtime < REFRESH_SECONDS)  # noqa: TID251 - compare filesystem wall time
   except (ImportError, OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError, OverflowError):
     pass
   return zg.decode(trust.DEFAULT.read_bytes()), trust.pins(), 0, True
@@ -77,12 +89,12 @@ def load(root: Path):
 
 def refresh(root: Path, revision, allowed):
   from openpilot.starpilot.galaxy import zerog as zg
-  zg.require(allowed() and not root.is_symlink(), "Park and sign in before checking the store.")
+  zg.require(allowed() and not root.is_symlink(), "Park and sign in before checking the catalog.")
   try:
     raw = download()
     catalog = verify(raw)
     if catalog[2] < revision:
-      raise ValueError("Outdated store catalog")
+      raise ValueError("Outdated ZeroG catalog")
     root.mkdir(mode=0o700, parents=True, exist_ok=True)
     if catalog[2] == revision and (root / CACHE).read_bytes() != raw:
       raise ValueError("Conflicting catalog revision")
@@ -90,4 +102,4 @@ def refresh(root: Path, revision, allowed):
     zg.sync_dir(root)
     return (*catalog, False)
   except (ImportError, HTTPException, OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError, OverflowError):
-    raise zg.Invalid("Couldn’t update the ZeroG store. Showing saved packages.") from None
+    raise zg.Invalid("Couldn’t update the ZeroG catalog. Showing saved packages.") from None

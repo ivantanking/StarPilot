@@ -33,6 +33,40 @@ class TestNativePorts(TestCase):
     folder.rename(dest)
     return dict(self.port, slot=slot), dest
 
+  def test_boot_skips_inactive_packages_but_retires_old_rollback_state(self):
+    item, _ = self.slot("inactive")
+    self.save(dict(item, enabled=False), {})
+    with mock.patch.object(native, "activate") as activate:
+      self.assertEqual(runtime.boot(self.root), "")
+      self.assertFalse((self.root / "starting").exists())
+      activate.assert_not_called()
+    self.save(dict(item, enabled=False), {"good": item})
+    self.assertEqual(runtime.boot(self.root), "")
+    self.assertNotIn("good", runtime.read_state(self.root)["native"])
+
+  def test_boot_returns_only_the_verified_slot_and_recovers_an_interrupted_trial(self):
+    previous, old = self.slot("previous")
+    candidate, new = self.slot("new")
+    self.save(candidate, {"good": previous})
+    with mock.patch.object(compat, "local_reader", return_value=lambda *_: self.rule["opendbc"]):
+      first, *selection = runtime.boot(self.root).split()
+      self.assertTrue(runtime.pending(self.root, first))
+      self.assertEqual(selection, [new.name, "release", "overlay"])
+      second, *selection = runtime.boot(self.root).split()
+      self.assertNotEqual(first, second)
+      self.assertEqual(selection, [old.name, "release", "overlay"])
+      runtime.display_ready(self.root, first)
+      self.assertTrue(runtime.pending(self.root, second))
+      runtime.display_ready(self.root, second)
+      self.assertFalse(runtime.pending(self.root, second))
+      self.assertFalse(runtime.safe_mode(self.root))
+
+  def test_boot_does_not_arm_when_the_updater_holds_the_lock(self):
+    self.save(self.slot("waiting")[0], {})
+    with compat.exclusive(ValueError), self.assertRaisesRegex(ValueError, "updating"):
+      runtime.boot(self.root)
+    self.assertFalse((self.root / "starting").exists())
+
   def test_unconfirmed_boot_restores_previous_port_and_failed_integrity_uses_stock(self):
     good, old = self.slot("previous")
     candidate, new = self.slot("new")
@@ -60,15 +94,24 @@ class TestNativePorts(TestCase):
     item, _ = self.slot("approved")
     self.save(item, {"good": item})
     entries = trust.pins()
+    target = dict(self.port["requires"])
+    for path, pin in self.rule.get("appendOnly", {}).items():
+      target[path] = pin["onto"]
     def git(cmd, *args):
       if cmd == "ls-tree" and "-z" in args:
-        return "".join("100644 blob " + sha + "\t" + key + "\0" for key, sha in self.port["requires"].items())
+        return "".join("100644 blob " + sha + "\t" + key + "\0" for key, sha in target.items())
       if cmd == "ls-tree":
         return "100644 blob 123" if args[-1] != compat.BRAND else ""
       if cmd == "rev-parse":
         return self.rule["opendbc"] if args[-1].endswith(native.DBC) else "a" * 40
       return json.dumps(entries if args[-1].endswith(trust.LIST) else {"Port": 1})
     compat.check_revision(git, "HEAD", self.root)
+    for path in self.rule.get("appendOnly", {}):
+      original = target[path]
+      target[path] = self.port["requires"][path]
+      with self.assertRaisesRegex(ValueError, "incompatible"):
+        compat.check_revision(git, "HEAD", self.root)
+      target[path] = original
     entries.clear()
     with self.assertRaisesRegex(ValueError, "incompatible"):
       compat.check_revision(git, "HEAD", self.root)
@@ -263,12 +306,16 @@ class TestNativePorts(TestCase):
     item.update(port={"platforms": self.rule["platforms"], "dashcam": True, "firmware": {"panda_h7": "1"*64}},
                 consent=item["manifest"], experimental=True, base="a"*40, requires={})
     self.save(item, {"good": item})
+    api = {"Port": 1, "ExternalPort": 1}
     def git(cmd, *args):
       if cmd == "rev-parse":
         return args[-1].split("^")[0]
       if cmd == "ls-tree":
         return "100644 blob 123" if args[-1] != compat.BRAND else ""
-      return json.dumps({"Port": 1, "ExternalPort": 1})
+      return json.dumps(api)
+    with self.assertRaisesRegex(ValueError, "incompatible"):
+      compat.check_revision(git, item["base"], self.root)
+    api["RequiredProvider"] = 1
     compat.check_revision(git, item["base"], self.root)
     with self.assertRaisesRegex(ValueError, "incompatible"):
       compat.check_revision(git, "b"*40, self.root)

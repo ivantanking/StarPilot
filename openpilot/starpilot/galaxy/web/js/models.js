@@ -617,7 +617,7 @@ export const ModelsPage = {
   },
   data() {
     return {
-      showAllModels: false, polarisAbout: false, navAbout: null, loading: true, error: "", message: "", trackingProgress: false, busy: "", selectionUncertain: true, disposed: false,
+      showAllModels: false, polarisAbout: false, navAbout: null, zerogAbout: null, loading: true, error: "", message: "", trackingProgress: false, busy: "", selectionUncertain: true, disposed: false,
       sortMode: "release_date", userFilter: "all", communityFilter: "all", tab: readTab(), bigView: readBigView(), pairableFilter: false, search: "", failureDismissed: false,
       models: [], currentModel: "", activeSmallModel: "", activeBigModel: "", capabilities: {},
       summary: { installed: 0, missing: 0, total: 0 }, status: { isOnroad: true },
@@ -656,6 +656,10 @@ export const ModelsPage = {
     activeBigLabel() {
       const id = this.pendingChoice?.action === "select-big" ? this.pendingChoice.value : this.activeBigModel
       return id ? (this.models.find(m => m.value === id)?.label || id) : this.bigNoneLabel
+    },
+    bigRecommended() {
+      const id = this.pendingChoice?.action === "select-big" ? this.pendingChoice.value : this.activeBigModel
+      return this.models.find(m => m.value === id)?.navRecommended === true
     },
     // Active Big drives whenever its hardware is there; otherwise Active Small does.
     bigDrives() {
@@ -912,6 +916,9 @@ export const ModelsPage = {
       const series = typeof model?.series === "string" ? model.series.trim().toLowerCase() : ""
       return series === "polaris" || series === "polaris series" || ["spz_polaris_r3a", "spz_polaris_r3b"].includes(model?.value)
     },
+    zerogWarning(model) {
+      return `This model is provided by the ZeroG package “${model.zerog}” and may be unsafe.`
+    },
     isNavAware(model) {
       return model?.navAware === true
     },
@@ -1054,6 +1061,7 @@ export const ModelsPage = {
                 <div class="gx-model-summary-item__main">
                   <span class="gx-model-summary-item__meta">Active driving model</span>
                   <strong class="gx-model-summary-item__value">{{ drivingLabel }}</strong>
+                  <span v-if="bigDrives && bigRecommended" class="gx-pill gx-nav-recommended"><i class="bi bi-star-fill" aria-hidden="true"></i> Recommended</span>
                 </div>
                 <span v-if="drivingStatus" class="gx-pill gx-pill--dot" :class="'gx-pill--' + drivingStatus.tone">{{ drivingStatus.label }}</span>
                 <button v-if="activeBigModel && bigDrives" type="button" class="gx-btn gx-btn--tonal" :disabled="selectionUncertain || !actionAvailable('select-big')" aria-label="Clear Active Big model" title="Clear Active Big (use Active Small)" @click="runAction('select-big')">Clear Big</button>
@@ -1062,6 +1070,7 @@ export const ModelsPage = {
                 <div class="gx-model-summary-item__main">
                   <span class="gx-model-summary-item__meta">{{ bigDrives ? 'Backup (Active Small)' : 'Active Big' }}</span>
                   <strong class="gx-model-summary-item__value">{{ bigDrives ? activeSmallLabel : activeBigLabel }}</strong>
+                  <span v-if="!bigDrives && bigRecommended" class="gx-pill gx-nav-recommended"><i class="bi bi-star-fill" aria-hidden="true"></i> Recommended</span>
                 </div>
                 <button v-if="activeBigModel && !bigDrives" type="button" class="gx-btn gx-btn--tonal" :disabled="selectionUncertain || !actionAvailable('select-big')" aria-label="Clear Active Big model" title="Clear Active Big (use Active Small)" @click="runAction('select-big')">Clear Big</button>
               </div>
@@ -1211,6 +1220,7 @@ export const ModelsPage = {
                       <strong v-if="isPolaris(m)" :title="m.value"><span class="gx-model-card__title">{{ polarisTitleParts(m)[0] }}</span><span>{{ polarisTitleParts(m)[1] }}</span></strong>
                       <strong v-else :title="m.value" :class="{'gx-model-card__title': isChronos(m) || isNavAware(m)}">{{ m.label || m.value }}</strong>
                       <button v-if="isPolaris(m)" type="button" class="gx-icon-btn gx-model-about" aria-label="About Polaris models" title="About Polaris models" @click="polarisAbout = true"><i class="bi bi-question-circle" aria-hidden="true"></i></button>
+                      <button v-if="m.zerog" type="button" class="gx-pill gx-pill--warn gx-model-unsafe" :title="zerogWarning(m)" @click="zerogAbout = m"><i class="bi bi-exclamation-triangle" aria-hidden="true"></i> ZeroG</button>
                     </div>
                     <div class="gx-model-item__meta">
                       <span class="gx-model-item__hw" :class="{'gx-model-item__hw--gpu': m.requiresGpu && !m.jetson, 'gx-model-item__hw--jetson': !!m.jetson}" :title="hardwareTag(m).title || null"><i aria-hidden="true" class="bi" :class="hardwareIcon(m)"></i> {{ hardwareText(m) }}</span>
@@ -1304,6 +1314,7 @@ export const ModelsPage = {
                     <strong v-else :title="m.value" :class="{'gx-model-card__title': isChronos(m) || isNavAware(m)}">{{ m.label || m.value }}</strong>
                     <span v-if="isPolaris(m)" class="gx-pill gx-polaris-badge"><span class="gx-polaris-badge__star" aria-hidden="true">✦</span> StarPilot Custom</span>
                     <button v-if="isPolaris(m)" type="button" class="gx-icon-btn gx-model-about" aria-label="About Polaris models" title="About Polaris models" @click="polarisAbout = true"><i class="bi bi-question-circle" aria-hidden="true"></i></button>
+                    <button v-if="m.zerog" type="button" class="gx-pill gx-pill--warn gx-model-unsafe" :title="zerogWarning(m)" @click="zerogAbout = m"><i class="bi bi-exclamation-triangle" aria-hidden="true"></i> ZeroG</button>
                     <span v-if="isChronos(m)" class="gx-pill gx-chronos-badge"><span class="gx-polaris-badge__star" aria-hidden="true">✦</span> Chubbs Custom</span>
                       <span v-if="isNavAware(m)" class="gx-pill gx-nav-badge"><i class="bi bi-sign-turn-right" aria-hidden="true"></i> Navigation Aware<button type="button" class="gx-nav-info" aria-label="About navigation aware models" title="About navigation aware models" @click="navAbout = m"><i class="bi bi-info-circle" aria-hidden="true"></i></button></span>
                       <span v-if="m.navRecommended === true" class="gx-pill gx-nav-recommended"><i class="bi bi-star-fill" aria-hidden="true"></i> Recommended</span>
@@ -1361,6 +1372,10 @@ export const ModelsPage = {
 
       </template>
 
+      <GxDialog v-if="zerogAbout" labelledby="gx-zerog-about-title" @close="zerogAbout = null">
+        <div class="gx-nav-about__head"><h3 id="gx-zerog-about-title">{{ zerogAbout.label || zerogAbout.value }}</h3><button type="button" class="gx-icon-btn" aria-label="Close" @click="zerogAbout = null"><i class="bi bi-x-lg" aria-hidden="true"></i></button></div>
+        <p>{{ zerogWarning(zerogAbout) }}</p>
+      </GxDialog>
       <GxDialog v-if="navAbout" labelledby="gx-nav-about-title" @close="navAbout = null">
         <div class="gx-nav-about__head"><h3 id="gx-nav-about-title">{{ navAbout.label || navAbout.value }}</h3><button type="button" class="gx-icon-btn" aria-label="Close" @click="navAbout = null"><i class="bi bi-x-lg" aria-hidden="true"></i></button></div>
         <p v-if="navAbout.navInfo">{{ navAbout.navInfo }}</p>

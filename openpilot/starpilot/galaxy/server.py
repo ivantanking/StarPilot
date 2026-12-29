@@ -37,7 +37,8 @@ from openpilot.starpilot.galaxy.recording_media import RecordingMedia, Recording
 from openpilot.starpilot.galaxy.recording_http import camera_video, send_recording
 from openpilot.starpilot.galaxy.replay_http import ReplayHTTP, ReplayHTTPError
 from openpilot.starpilot.galaxy.route_inventory import CatalogError
-from openpilot.starpilot.galaxy.segment_summary import SegmentSummary, SegmentSummaryChanged, SegmentSummaryUnavailable
+from openpilot.starpilot.galaxy.segment_summary import SegmentSummaryChanged, SegmentSummaryUnavailable
+from openpilot.starpilot.galaxy.isolated_analysis import IsolatedSegmentSummary, analyze_recorded_route
 from openpilot.starpilot.galaxy.flm_training_results import FlmTrainingResults
 from openpilot.starpilot.galaxy.sentry_events import SentryEvents, SentryEventsUnavailable
 from openpilot.starpilot.sentry_mode.notifications import NotificationOwner, NotificationUnavailable
@@ -106,7 +107,8 @@ def make_server(*, port=8082, host='127.0.0.1', monitor=None, owner=None, crashe
                 model_manager=None, layouts=None, favorites=None,
                 sounds=None, software_operations=None, drive_stats=None, layout_preview_socket=None, controllers_socket=None,
                 remote_pairing=None, parked=None, camera_snapshot=None, clock=time.monotonic, starport_setup=None,
-                starport_client=None, navigation=None, offline_maps=None, nav_maps=None, drive_state=None, cloud_provider=None, cloud_offroad=None, projection_layout=None,
+                starport_client=None, navigation=None, offline_maps=None, nav_maps=None, drive_state=None, cloud_provider=None, cloud_offroad=None,
+                projection_layout=None,
                 local_access=None, tmux_live=None, starport_logs=None, starport_log_sender=None, log_relay_stager=None, hotspot=None, toyota_tools=None,
                 replay_client=None, replay_root=None,
                 spotify_setup=None, companion=None, phone_location=None, reverse_proxy=None, local_hostnames=None, sound_preview=None,
@@ -414,7 +416,7 @@ def make_server(*, port=8082, host='127.0.0.1', monitor=None, owner=None, crashe
           # Use the effective device lifecycle, including Force Offroad.
           authority.allowed()  # Refresh paired clocks and the existing evidence snapshot.
           return params.get_bool('IsOffroad') and authority.effective() is False
-        drive_stats_source = DriveStatsOwner(root=history.root, permitted=analysis_allowed,
+        drive_stats_source = DriveStatsOwner(root=history.root, permitted=analysis_allowed, analyzer=analyze_recorded_route,
                                              metric=lambda: params.get_bool('IsMetric'))
       server.drive_stats_source = drive_stats_source
       return drive_stats_source
@@ -597,7 +599,7 @@ def make_server(*, port=8082, host='127.0.0.1', monitor=None, owner=None, crashe
     nonlocal summary_source
     with summary_lock:
       if summary_source is None:
-        summary_source = SegmentSummary(history.root)
+        summary_source = IsolatedSegmentSummary(history.root)
     return summary_source
 
   def feature_settings():
@@ -920,7 +922,12 @@ def make_server(*, port=8082, host='127.0.0.1', monitor=None, owner=None, crashe
         return str(cp.carFingerprint) if cp is not None and not cp.notCar else None
 
       try:
-        result = manage(payload, allowed, vehicle, selection=lambda: vehicle_choices().owner.snapshot(), local=self.direct_local())
+        local = self.direct_local()
+        with session_lock:
+          tokens = sessions.source_tokens(*identity) if local else None
+        revision_only = payload is None and urlsplit(self.path).query == "revision=1"
+        result = manage(payload, allowed, vehicle, selection=lambda: vehicle_choices().owner.snapshot(), local=local, tokens=tokens,
+                        revision_only=revision_only)
       except Invalid as error:
         self.json(409, {'error': str(error)})
       except (TypeError, KeyError, ValueError, RecursionError, AttributeError, EOFError):
@@ -1758,7 +1765,25 @@ def make_server(*, port=8082, host='127.0.0.1', monitor=None, owner=None, crashe
       elif path == '/api/zerog/appearance':
         if self.require_session():
           from openpilot.starpilot.zerog import active
-          self.json(200, {'accent': active().get('starboardAccent')})
+          result = {'accent': active().get('starboardAccent')}
+          if self.direct_local() and os.environ.get("STARPILOT_ZEROG_SLOT"):
+            from openpilot.starpilot.galaxy import zerog_panels
+            result['surfaces'] = zerog_panels.surfaces()
+          self.json(200, result)
+      elif path == '/api/zerog/panels':
+        identity = self.settings_session()
+        if identity is None or not self.direct_local():
+          self.json(403, {'error': 'Connect directly to Galaxy'})
+          return
+        from openpilot.starpilot.galaxy import zerog_panels
+        try:
+          panels = zerog_panels.panels()
+          if self.settings_session() != identity or not self.direct_local():
+            self.json(401, {'error': 'Sign in again'})
+          else:
+            self.json(200, {'panels': panels, 'parked': parked()})
+        except (KeyError, OSError, TypeError, ValueError, RecursionError):
+          self.json(503, {'error': 'Module panels are unavailable'})
       elif path == '/api/zerog':
         self.zerog_request()
       elif path == '/api/sounds':

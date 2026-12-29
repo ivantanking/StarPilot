@@ -82,13 +82,17 @@ def module_settings(module_id, *, source=None, root=ROOT):
   """Read once at module startup. Native ports default to the running slot."""
   try:
     slot = os.environ.get("STARPILOT_ZEROG_SLOT")
+    match = None
     for item in read_state(root)["installed"]:
       if item["id"] != module_id or not item["enabled"] or item["kind"] == "Source":
         continue
       if item.get("slot") and item["slot"] != slot:
         continue
       if item["source"] == source or (source is None and slot and item.get("slot") == slot):
-        return dict(item.get("settingValues", {}))
+        if match is not None:
+          return {}  # Two sources provide this ID. Require the explicit source.
+        match = dict(item.get("settingValues", {}))
+    return match or {}
   except (OSError, ValueError, KeyError, TypeError, RecursionError):
     pass
   return {}
@@ -137,16 +141,20 @@ def themed(document, root=ROOT):
 def start_attempt(root):
   """Arm before importing a port. A power cut or hung display cannot erase this marker."""
   marker = root / "starting"
-  if marker.exists():
-    request_safe_mode(root)
-    marker.unlink()
-    sync_dir(root)
-  if safe_mode(root):
-    return ""
   try:
-    state = read_state(root)
+    state = None if safe_mode(root) else read_state(root)
   except (ValueError, RecursionError):
     request_safe_mode(root)
+    state = None
+  if marker.exists():
+    # Retire the old attempt even if the package list needs repair. Otherwise
+    # leaving Safe Mode after repair sends the next clean boot back into it.
+    native = state.get("native", {}) if state else {}
+    if state and not (native.get("trial") and native.get("good")):
+      request_safe_mode(root)
+    marker.unlink()
+    sync_dir(root)
+  if state is None or safe_mode(root):
     return ""
   if not state["active"] and not any(i.get("slot") and i["enabled"] for i in state["installed"]):
     return ""
@@ -157,6 +165,32 @@ def start_attempt(root):
     os.fsync(f.fileno())
   sync_dir(root)
   return token
+
+
+def boot(root):
+  """Select a verified runtime for the launcher, or leave the stock environment alone."""
+  from openpilot.starpilot.software.zerog_compat import exclusive
+
+  with exclusive(ValueError):
+    token = start_attempt(root)
+    if not token:
+      if safe_mode(root):
+        return ""
+      # Retire a previous build and check any enabled package's requirements
+      # even if this boot does not need a startup watchdog.
+      state = read_state(root)
+      meta = state.get("native", {})
+      if not (meta.get("good") or meta.get("trial") or any(i["enabled"] for i in state["installed"])):
+        return ""
+
+    from openpilot.starpilot.software import zerog_native
+    active = zerog_native.activate(root)
+    if token and active:
+      item = zerog_native.selected(read_state(root))
+      if item and item["slot"] == active.name:
+        port = item.get("port", {})
+        return " ".join((token, active.name, "panda" if port.get("firmware") else "release", "system" if port.get("system") else "overlay"))
+    return token
 
 
 def pending(root, token):
@@ -193,6 +227,9 @@ def watch_start(root, token, timeout=90):
 
 if __name__ == "__main__":
   import sys
-  if sys.argv[1] == "watch" and watch_start(ROOT, sys.argv[2]):
+  if sys.argv[1] == "boot":
+    if selection := boot(ROOT):
+      print(selection)
+  elif sys.argv[1] == "watch" and watch_start(ROOT, sys.argv[2]):
     screen = Path(__file__).resolve().parents[1] / "system/ui/text.py"
     os.execv(sys.executable, [sys.executable, str(screen), "StarPilot is taking too long to start. Park before using Safe Mode."])

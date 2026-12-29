@@ -5,7 +5,7 @@ import { toggleHaptic } from "./haptics.js"
 import { GxState } from "./state.js"
 import { NAV } from "./bottom-nav.js"
 import { ControlsCategorySelector, categoryBar } from "./controls-category-selector.js"
-import { CustomizeNav } from "./customize-nav.js"
+import { BarShortcuts, CustomizeNav } from "./customize-nav.js"
 import { buildDestinations, trackVisit } from "./shortcuts.js"
 import { breadcrumbsFor, categoryFor } from "./breadcrumbs.js"
 import { UpdateRestart } from "./update-restart.js"
@@ -15,7 +15,7 @@ import { bootScreenMode, dismissBootScreen, showBootScreen, showRestartScreen } 
 import { GxNotice } from "./notice.js"
 import { createApp, reactive, defineAsyncComponent } from "../vendor/vue/vue.esm-browser.js"
 import { route, navigate, navigateBack, ensureBackEntry, setRouteLeaveGuard, startRouter } from "./router.js"
-import { loadStarBoard, applyStarBoard } from "./starboard.js"
+import { loadStarBoard, clearStarBoard, moduleSurfaces } from "./starboard.js"
 import { loadCatalog } from "./startup.js"
 window.addEventListener("beforeinstallprompt", rememberInstallPrompt)
 installDisclosureMotion()
@@ -47,6 +47,7 @@ const BluetoothPage = page(() => import("./bluetooth.js").then((module) => modul
 const StarPortPage = page(() => import("./starport.js").then((module) => module.StarPortPage))
 const SpotifyPage = page(() => import("./spotify.js").then((module) => module.SpotifyPage))
 const OnroadLayoutPage = page(() => import("./onroad-layout.js").then((module) => module.OnroadLayoutPage))
+const ModulePanels = page(() => import("./zerog-panels.js").then(module => module.ModulePanels))
 const ZeroGPage = page(() => import("./zerog.js").then(module => module.ZeroGPage))
 const GalaxyPage = page(() => import("./galaxy.js").then((module) => module.GalaxyPage))
 const NetworksPage = page(() => import("./networks.js").then((module) => module.NetworksPage))
@@ -71,9 +72,8 @@ const stored = (key) => { try { return localStorage.getItem(key) } catch { retur
 const save = (key, value) => { try { localStorage.setItem(key, value) } catch {} }
 const MOBILE_DESTINATIONS = ["/system", "/navigation", "/recordings", "/zerog"].map(path => NAV.find(item => item.path === path))
   .map(item => ({ id: "destination:" + item.path, label: item.name, icon: item.icon, path: item.path }))
-// Navigation's own tabs hold everything Nav Settings lists, so the bottom bar shows it once.
 const MOBILE_CATEGORIES = [...MOBILE_DESTINATIONS, ...CONTROL_CATEGORIES.filter(category => category.id !== "navigation")]
-const mobileCategoryId = id => id === "navigation" ? "destination:/navigation" : id
+const mobileCategoryId = id => id === "navigation" || id === "zerog" ? "destination:/" + id : id
 
 const state = reactive({
   tools: [],
@@ -105,7 +105,7 @@ const auth = new LocalAuth({ publish: (update) => {
     loadStarBoard()
   } else if (["login", "gateway_login", "setup_required", "unavailable", "checking"].includes(update.status)) {
     clearSettingsPages()
-    applyStarBoard(null)
+    clearStarBoard()
   }
   if (update.status === "unavailable") scheduleReconnect()
 } })
@@ -113,9 +113,14 @@ const auth = new LocalAuth({ publish: (update) => {
 
 
 createApp({
-  components: { FavoritesPage, AppDownloadReminder, ControlsCategorySelector, CustomizeNav, Home, Logs, SoftwarePage, NavigationPage, ModelsPage, SettingsPage, SettingsRecoveryPage, ToggleSearch, SaveFeedback, RestartNeeds, FlmPage, LocalRecordingsPage, SentryEventsPage, VasmPage, PipPage, LiveCameraPage, DrivingPage, DevicePreferencesPage, BluetoothPage, ControllersPage, StarPortPage, SpotifyPage, LongitudinalCurvesPage, OnroadLayoutPage, ZeroGPage, GalaxyPage, NetworksPage, DevicePicker, DeviceState },
+  components: { ModulePanels, FavoritesPage, AppDownloadReminder, ControlsCategorySelector, CustomizeNav, BarShortcuts, Home, Logs, SoftwarePage, NavigationPage, ModelsPage, SettingsPage, SettingsRecoveryPage, ToggleSearch, SaveFeedback, RestartNeeds, FlmPage, LocalRecordingsPage, SentryEventsPage, VasmPage, PipPage, LiveCameraPage, DrivingPage, DevicePreferencesPage, BluetoothPage, ControllersPage, StarPortPage, SpotifyPage, LongitudinalCurvesPage, OnroadLayoutPage, ZeroGPage, GalaxyPage, NetworksPage, DevicePicker, DeviceState },
   data: () => ({ state, authState, authForm, route, NAV, CONTROL_CATEGORIES, MOBILE_CATEGORIES, restingCategory: "", routeDirection: 1, updateRestart, deviceRestart, nextLayoutLeavePresentation: "inline" }),
   computed: {
+    moduleSurface() {
+      if (!moduleSurfaces.value.length || this.authState.status !== "authenticated") return ""
+      const target = route.path === "/model_laboratory" ? "galaxy.models" : "galaxy." + (route.path.split("/")[1] || "home")
+      return moduleSurfaces.value.includes(target) ? target : ""
+    },
     visibleTools() { return state.tools.filter(tool => tool.visibility !== "authenticated" ||
       (state.monitorMode === "local" && authState.status === "authenticated")).sort((a, b) =>
         Number(a.path === "/galaxy") - Number(b.path === "/galaxy")) },
@@ -135,6 +140,7 @@ createApp({
     menuItems() { return NAV.filter(item => item.path !== "/settings") },
     // The bottom bar's category: the open Controls page's own choice, else the category that holds this page.
     barPage() { return categoryBar.page },
+    barPath() { return this.barPage ? "/controls/category/" + this.barPage.selected : route.path },
     barCategory() { return this.barPage ? this.barPage.selected : MOBILE_DESTINATIONS.find(item => this.isActive(item.path))?.id || categoryFor(route.path, { nav: NAV, categories: CONTROL_CATEGORIES, sections: SETTINGS_SECTIONS, destinations: this.destinations }) },
     currentTool() { return state.tools.find((tool) => this.isActive(tool.path)) },
     controlsPage() { return route.path.startsWith("/controls/page/") ? route.path.slice("/controls/page/".length) : "" },
@@ -203,6 +209,12 @@ createApp({
     returnToDevice() { this.go("/device-preferences") },
     ensureBackEntry,
     routeBack() { state.drawerOpen = false; navigateBack() },
+    openBarShortcut(path) {
+      if (path === "/settings" && path === route.path && categoryBar.page?.selected === "models") path = "/controls/category/driving"
+      const category = CONTROL_CATEGORIES.find(item => "/controls/category/" + item.id === path)
+      if (category && path === route.path && categoryBar.page) categoryBar.page.select(category)
+      else this.go(path)
+    },
     selectBarCategory(category) {
       if (category.path) this.go(category.path)
       else if (categoryBar.page) categoryBar.page.select(category)
@@ -219,6 +231,7 @@ createApp({
       save(PIN_KEY, String(state.navPinned))
     },
     isActive(path) {
+      if (path === "/zerog" && (this.barPage?.selected || this.controlsCategory) === "zerog") return true
       if (path === "/galaxy" && ["/networks", "/bluetooth", "/spotify"].some(child =>
         route.path === child || route.path.startsWith(child + "/"))) return true
       return route.path === path || route.path.startsWith(path + "/")
@@ -371,12 +384,16 @@ createApp({
           :initial-page="state.searchPage || 'hub'" :tools="visibleTools" :return-to="state.searchPage ? returnFromSearch : null" />
         <FlmPage v-else-if="['/tuning', '/tuning/flm', '/tuning/plots'].includes(route.path)" :initial-view="route.path === '/tuning/plots' ? 'plots' : 'overview'" :mode="state.monitorMode" :unauthorized="sessionExpired" :go="go" />
         <GxState v-else :title="pageName">This capability is unavailable in this build. No operation was attempted.</GxState>
+        <ModulePanels v-if="moduleSurface" :key="moduleSurface" :surface="moduleSurface" />
       </div></Transition></div></main>
       <nav class="gx-bottom-bar" aria-label="Primary navigation">
         <button type="button" class="gx-bottom-bar__home" :class="{active: route.path === '/'}" :aria-current="route.path === '/' ? 'page' : null" aria-label="Home" @click="go('/')"><i class="bi" :class="route.path === '/' ? 'bi-house-fill' : 'bi-house'" aria-hidden="true"></i></button>
-        <ControlsCategorySelector v-if="state.monitorMode === 'local' && authState.status === 'authenticated'" :categories="MOBILE_CATEGORIES" :selected="mobileCategoryId(barCategory)" :resting="mobileCategoryId(restingCategory)" :disabled="!!barPage?.busy" @select="selectBarCategory" />
+        <ControlsCategorySelector v-if="state.monitorMode === 'local' && authState.status === 'authenticated'" :categories="MOBILE_CATEGORIES" :selected="mobileCategoryId(barCategory)" :resting="mobileCategoryId(restingCategory)" :disabled="!!barPage?.busy" @select="selectBarCategory"
+          @edit="state.customize = 'bar'" v-slot="{ toggle }">
+          <BarShortcuts :destinations="destinations" :current="barPath" @go="openBarShortcut" @more="toggle" @edit="state.customize = 'bar'" />
+        </ControlsCategorySelector>
       </nav>
-      <CustomizeNav v-if="state.customize" :destinations="destinations" @close="state.customize = ''" />
+      <CustomizeNav v-if="state.customize" :bar="state.customize === 'bar'" :destinations="destinations" @close="state.customize = ''" />
       <SaveFeedback />
     </div>
   `,
