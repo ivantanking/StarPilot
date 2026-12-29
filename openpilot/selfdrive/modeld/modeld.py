@@ -7,7 +7,7 @@ import gc
 from functools import cached_property
 import os
 os.environ['GMMU'] = '0' # for chestnut fast loading, noop for qcom
-os.environ.setdefault('AM_POWER_LIMIT', '100')
+os.environ.setdefault('AM_POWER_LIMIT', '130')
 from openpilot.starpilot.models.runtime_bridge.runtime import selected_legacy
 from openpilot.starpilot.models.runtime_bridge import native
 NATIVE_SMALL = native.prepare('driving')
