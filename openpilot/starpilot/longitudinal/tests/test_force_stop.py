@@ -755,6 +755,39 @@ class ForceStopTests(unittest.TestCase):
     self.assertIsNone(vehicle_tune('HYUNDAI_IONIQ_6').sign_cap_shortfall_m)
     self.assertIsNone(vehicle_tune('FORD_MUSTANG_MACH_E_MK1').sign_cap_shortfall_m)
 
+  def test_lightning_near_sign_range_corrects_the_countdown_only_over_a_clear_path(self):
+    tune = vehicle_tune('FORD_F_150_LIGHTNING_MK1')
+
+    def approach(tune, past_sign, seen_from=33., end=12., read_short=0., speed=8., model_stop=False):
+      owner = EnhancedStop()
+      # Commit about 10 m short of the line; the camera reads the sign `read_short` too close until 27 m.
+      left = 95.
+      for tick in range(800):
+        ranged = left <= seen_from
+        now = speed if left > 25. else min(speed, math.sqrt(2 * 1.4 * max(left - 4., .1)))
+        value = left - (read_short if left > 27. else 0.)
+        plan = owner.step(frame(tick, speed_mps=now, horizon_m=left - 10. if left > 80. else left + past_sign, sign=ranged,
+                                vision_distance_m=value if ranged else None,
+                                model_should_stop=model_stop and left <= 25.), tune)
+        if left <= end:
+          return plan
+        left -= now * .05
+      raise AssertionError('never reached the sign')
+
+    old = replace(tune, sign_clear_path_m=None)
+    for name, options in (('first range too short to correct', {'read_short': 6.}), ('sign seen late', {'seen_from': 14.})):
+      with self.subTest(name):
+        self.assertTrue(approach(old, 20., **options).tracked_distance_m < 7.)
+        plan = approach(tune, 20., **options)
+        self.assertGreater(plan.tracked_distance_m, 10.)
+        self.assertFalse(plan.should_stop)
+        # Drive 193: a railroad crossing in front of the sign keeps the model path short.
+        self.assertEqual(approach(tune, 7., **options), approach(old, 7., **options))
+        self.assertEqual(approach(tune, 20., model_stop=True, **options), approach(old, 20., model_stop=True, **options))
+    self.assertEqual(approach(tune, 20., seen_from=14., speed=2.5), approach(old, 20., seen_from=14., speed=2.5))
+    for fingerprint in ('HYUNDAI_IONIQ_6', 'FORD_MUSTANG_MACH_E_MK1', 'OTHER'):
+      self.assertIsNone(vehicle_tune(fingerprint).sign_clear_path_m)
+
   def test_lightning_highway_path_end_brakes_gently_until_the_model_plans_a_stop(self):
     tune = vehicle_tune('FORD_F_150_LIGHTNING_MK1')
 

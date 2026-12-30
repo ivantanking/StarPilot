@@ -49,6 +49,12 @@ LIGHTNING_HORIZON_FLOOR_M = 25.
 # The cap counts down from the model's first reading, which can be 10 m short (drives 18e, 198). Checked once, at the first
 # sign range: later corrections would roll past stops made before a railroad crossing in front of the sign (drive 193).
 LIGHTNING_SIGN_CAP_SHORTFALL_M = 3.
+# Near the sign the cap may be raised again, but only while the model path runs well past the sign: it ran 12-50 m past at
+# signs we stopped short of (drives 185, 1a2, 1a7) and at most 7 m past at the railroad crossing of drive 193.
+LIGHTNING_SIGN_CLEAR_PATH_M = 12.
+# Farther out the camera can read the sign 4-7 m too close
+SIGN_CLEAR_RANGE_M = 20.
+SIGN_CLEAR_MIN_SPEED_MPS = 3.
 HORIZON_BIAS_FADE_M = (20., 50.)
 CEILING_SAFETY_DECEL = 2.
 # The path also gets short for exit ramps (drive 19b braked -2 at 70 mph for nothing). Speed at the end of the path over
@@ -83,6 +89,7 @@ class StopTune:
   onset_end_m: float = 0.0
   horizon_floor_m: float = 0.0
   sign_cap_shortfall_m: float | None = None
+  sign_clear_path_m: float | None = None
   unsure_path_mps: float | None = None
   bend_path_mps: float | None = None
   stop_after_lead_passes_sign: bool = False
@@ -141,6 +148,7 @@ def vehicle_tune(fingerprint: str) -> StopTune:
     return StopTune(approach_profile=LIGHTNING_APPROACH, horizon_bias_m=LIGHTNING_HORIZON_BIAS_M, ceiling_drop_mps2=1.2,
                     onset_decel=LIGHTNING_ONSET_DECEL, onset_end_m=LIGHTNING_ONSET_END_M,
                     horizon_floor_m=LIGHTNING_HORIZON_FLOOR_M, sign_cap_shortfall_m=LIGHTNING_SIGN_CAP_SHORTFALL_M,
+                    sign_clear_path_m=LIGHTNING_SIGN_CLEAR_PATH_M,
                     unsure_path_mps=LIGHTNING_UNSURE_PATH_MPS, bend_path_mps=LIGHTNING_BEND_PATH_MPS,
                     stop_after_lead_passes_sign=True)
   if fingerprint in ('HYUNDAI_IONIQ_6', 'HYUNDAI_IONIQ_5_PE'):
@@ -733,6 +741,13 @@ class EnhancedStop:
                 horizon >= sign_estimate >= cap + tune.sign_cap_shortfall_m and
                 not (self.stop_requested or frame.model_should_stop)):
               self.distance_cap = cap = sign_estimate
+          if (tune.sign_clear_path_m is not None and tune.sign_cap_shortfall_m is not None and
+              frame.vision_distance_m is not None and self.dash_distance is None and self.queue_line is None and available and
+              self.distance_cap + tune.sign_cap_shortfall_m <= sign_estimate <= SIGN_CLEAR_RANGE_M and
+              horizon >= max(sign_estimate, frame.vision_distance_m) + tune.sign_clear_path_m and not frame.model_should_stop and
+              (not self.stop_requested or speed >= SIGN_CLEAR_MIN_SPEED_MPS)):
+            self.distance_cap = cap = sign_estimate
+            self.stop_requested = False
           sign_distance = min(sign_estimate, cap)
           if (tune.model_dashboard_sign_distance and frame.dashboard_sign and self.vision_distance is None and
               self.queue_line is None and (sign_path or model_path) and
