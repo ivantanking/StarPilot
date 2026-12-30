@@ -65,6 +65,8 @@ PATH_STOP_RATIO = .62
 PATH_STOP_RELEASE_RATIO = .74
 PATH_STOP_CONFIRM_FRAMES = 3
 UNSURE_CEILING_DROP_MPS2 = .5
+# Holding .5 down to .62 left -2.2 for the rest of a real stop (drive 1ca); easing that part made drives 162, 19b end harder
+UNSURE_BRAKING_RATIO = .76
 # A bend also shortens the path (drives 19c, 19d braked -1 on six empty ~50 mph curves)
 LIGHTNING_BEND_PATH_MPS = 17.9
 BEND_LATERAL_MPS2 = .5
@@ -427,6 +429,11 @@ class EnhancedStop:
     else:
       self.path_stopping = self.path_stop_frames >= PATH_STOP_CONFIRM_FRAMES
     return self.path_stopping
+
+  @staticmethod
+  def _unsure_ceiling_drop(frame: StopFrame, tune: StopTune) -> float:
+    doubt = (frame.path_end_speed_mps / frame.speed_mps - PATH_STOP_RATIO) / (UNSURE_BRAKING_RATIO - PATH_STOP_RATIO)
+    return tune.ceiling_drop_mps2 + (UNSURE_CEILING_DROP_MPS2 - tune.ceiling_drop_mps2) * min(1., max(0., doubt))
 
   def _clear_standstill(self):
     self.standstill_since_ns = 0
@@ -802,7 +809,7 @@ class EnhancedStop:
         if effective > tune.handoff_m and (path_stopping or not self.path_bend):
           ceiling = approach_ceiling(tune, effective, MODEL_APPROACH_DECEL, True)
           if not path_stopping:
-            ceiling_drop = UNSURE_CEILING_DROP_MPS2
+            ceiling_drop = self._unsure_ceiling_drop(frame, tune)
       else:
         self.path_stopping = None
         self.path_stop_frames = 0

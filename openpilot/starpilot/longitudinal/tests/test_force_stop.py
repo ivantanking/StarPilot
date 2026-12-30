@@ -798,17 +798,24 @@ class ForceStopTests(unittest.TestCase):
 
     full = drive([None] * 20)
     self.assertTrue(all(plan.obstacle_m is not None for plan in full))
-    ramp = drive([.78] * 10 + [.61] + [.66] * 9)
+    ramp = drive([.78] * 10 + [.61] + [.77] * 9)
     for tick, plan in enumerate(ramp):
       self.assertIsNone(plan.obstacle_m)
       self.assertGreater(plan.approach_distance_m, 0.)
-      self.assertAlmostEqual(plan.speed_ceiling_mps, 31. - .5 * .05 * (tick + 1))
+      self.assertAlmostEqual(plan.speed_ceiling_mps, 31. - .5 * .05 * (tick + 1) - (.7 * .05 if tick >= 10 else 0.))
     stopping = drive([.78] * 5 + [.6] * 3)
     self.assertEqual([plan.obstacle_m is not None for plan in stopping], [False] * 7 + [True])
     for name, plans in (('stop from the first reading', drive([.7] * 20)), ('sign', drive([.78] * 20, sign=True)),
                         ('model stop', drive([.78] * 20, model_should_stop=True))):
       with self.subTest(name):
         self.assertTrue(all(plan.obstacle_m is not None for plan in plans))
+    drops = []
+    for ratio in (.9, .76, .73, .69, .65, .621):
+      plans = drive([.78] * 5 + [ratio] * 10)
+      self.assertTrue(all(plan.obstacle_m is None for plan in plans))
+      drops.append((plans[-2].speed_ceiling_mps - plans[-1].speed_ceiling_mps) / .05)
+    for drop, expected in zip(drops, (.5, .5, .65, .85, 1.05, 1.195), strict=True):
+      self.assertAlmostEqual(drop, expected)
     self.assertEqual(drive([.7] * 20), full)
     self.assertEqual(drive([.9] * 20, speed=26.), drive([None] * 20, speed=26.))
     self.assertEqual(drive([.9] * 20, tune=vehicle_tune('OTHER')), drive([None] * 20, tune=vehicle_tune('OTHER')))
