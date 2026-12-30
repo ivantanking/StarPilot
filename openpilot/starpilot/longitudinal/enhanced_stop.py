@@ -28,6 +28,9 @@ QUEUE_CLEAR_M = 5.0
 QUEUE_SIGN_RECENT_NS = 10_000_000_000
 QUEUE_MAX_SPEED_MPS = 6.0
 SIGN_DEPARTING_LEAD_MPS = 1.0
+# The sign leaves the camera's view about 10 m before the line
+PASSED_SIGN_HOLD_NS = 4_000_000_000
+PASSED_SIGN_LEAD_BACK_FRAMES = 5
 MODEL_SIGN_FINISH_DISTANCE_M = 2.0
 MODEL_SIGN_FINISH_SPEED_MPS = 2.0
 MODEL_SIGN_APPROACH_DECEL = 2.6
@@ -82,6 +85,7 @@ class StopTune:
   sign_cap_shortfall_m: float | None = None
   unsure_path_mps: float | None = None
   bend_path_mps: float | None = None
+  stop_after_lead_passes_sign: bool = False
 
 
 def _interp(x: float, xs: tuple[float, ...], ys: tuple[float, ...]) -> float:
@@ -137,7 +141,8 @@ def vehicle_tune(fingerprint: str) -> StopTune:
     return StopTune(approach_profile=LIGHTNING_APPROACH, horizon_bias_m=LIGHTNING_HORIZON_BIAS_M, ceiling_drop_mps2=1.2,
                     onset_decel=LIGHTNING_ONSET_DECEL, onset_end_m=LIGHTNING_ONSET_END_M,
                     horizon_floor_m=LIGHTNING_HORIZON_FLOOR_M, sign_cap_shortfall_m=LIGHTNING_SIGN_CAP_SHORTFALL_M,
-                    unsure_path_mps=LIGHTNING_UNSURE_PATH_MPS, bend_path_mps=LIGHTNING_BEND_PATH_MPS)
+                    unsure_path_mps=LIGHTNING_UNSURE_PATH_MPS, bend_path_mps=LIGHTNING_BEND_PATH_MPS,
+                    stop_after_lead_passes_sign=True)
   if fingerprint in ('HYUNDAI_IONIQ_6', 'HYUNDAI_IONIQ_5_PE'):
     return StopTune(distance_control=True)
   if fingerprint == 'KIA_CARNIVAL_HEV_4TH_GEN':
@@ -258,7 +263,16 @@ class EnhancedStop:
     self.waypoint_episode_ns = 0
     self.waypoint_accel = 0.
     self.waypoint_stopping = False
+    self._clear_passed_sign()
     self._clear_sign_estimate()
+
+  def _clear_passed_sign(self):
+    self.passed_sign = False
+    self.passed_line: float | None = None
+    self.passed_samples = 0
+    self.passed_source_ns = 0
+    self.passed_seen_ns = 0
+    self.passed_lead_back = 0
 
   def _clear_sign_estimate(self):
     self.dash_distance = None
@@ -338,6 +352,45 @@ class EnhancedStop:
             (self.forcing or (frame.acceleration_mps2 is not None and frame.actuator_delay_s is not None and
                              distance_target(frame.speed_mps, frame.acceleration_mps2, self.queue_line * .93,
                                              frame.actuator_delay_s + DT_MDL) >= -SIGN_LONG_PATH_MAX_DECEL)))
+
+  def _passed_sign_step(self, frame: StopFrame, now: int, travel: float, lead_blocked: bool) -> bool:
+    if frame.pedal_override or frame.resume_requested or now < self.override_until_ns:
+      if self.passed_sign:
+        self.queue_line = None
+        self.queue_sign_ns = 0
+      self._clear_passed_sign()
+      return False
+    if self.passed_line is not None:
+      self.passed_line = max(0., self.passed_line - travel)
+    distance = frame.vision_distance_m
+    if ((lead_blocked or self.passed_sign) and frame.sign and distance is not None and math.isfinite(distance) and
+        distance >= 0. and frame.vision_source_ns > self.passed_source_ns):
+      self.passed_source_ns, self.passed_seen_ns = frame.vision_source_ns, now
+      self.passed_samples += 1
+      self.passed_line = distance if self.passed_line is None else (
+        self.passed_line + (distance - self.passed_line) / self.passed_samples)
+    if self.passed_line is None:
+      return False
+    if self.passed_sign:
+      self.passed_lead_back = self.passed_lead_back + 1 if frame.lead_present and frame.lead_distance_m < self.passed_line else 0
+      if self.passed_lead_back >= (PASSED_SIGN_LEAD_BACK_FRAMES if self.forcing else 1) and not frame.standstill:
+        self.queue_line = None
+        self._clear_passed_sign()
+        return False
+    else:
+      if now - self.passed_seen_ns > PASSED_SIGN_HOLD_NS:
+        self._clear_passed_sign()
+        return False
+      speed = max(0., frame.speed_mps)
+      lead_clear = not lead_blocked or (frame.lead_present and frame.lead_distance_m >= self.passed_line + QUEUE_CLEAR_M and
+                                        frame.lead_speed_mps >= SIGN_DEPARTING_LEAD_MPS)
+      self.passed_sign = (lead_clear and self.queue_line is None and not self.sign_confirmed and not frame.standstill and
+                          frame.perception_available and not frame.driving_in_curve and speed < SIGN_MAX_SPEED_MPS and
+                          frame.horizon_m is not None and frame.horizon_m < SIGN_MODEL_AGREE_M and
+                          speed ** 2 <= 2 * SIGN_LONG_PATH_MAX_DECEL * self.passed_line)
+    if self.passed_sign:
+      self.queue_line = self.passed_line
+    return self.passed_sign
 
   def _sign_outranks_lead(self, frame: StopFrame, speed: float) -> bool:
     # A car that already pulled through the sign must not take the stop line away from us.
@@ -507,7 +560,10 @@ class EnhancedStop:
       frame = replace(frame, sign=False, dashboard_sign=False)
     sign_estimate = self._sign_estimate(frame, now, max(0.0, speed) * dt)
     lead = frame.tracking_lead or (frame.lead_present and 0.0 < frame.lead_distance_m < tune.lead_veto_m)
-    self._queue_step(frame, now, max(0.0, speed) * dt, lead)
+    if not self.passed_sign:
+      self._queue_step(frame, now, max(0.0, speed) * dt, lead)
+    if tune.stop_after_lead_passes_sign and self._passed_sign_step(frame, now, max(0.0, speed) * dt, lead):
+      lead = False
     rolling_queue_clear = self._rolling_queue_clear(frame, now, tune)
     if lead and self._sign_outranks_lead(frame, speed):
       lead = False
@@ -515,11 +571,13 @@ class EnhancedStop:
       queue_sign_ns, queue_line = self.queue_sign_ns, self.queue_line
       rolling_queue_track, rolling_queue_source_ns = self.rolling_queue_track, self.rolling_queue_source_ns
       override_until_ns = self.override_until_ns
+      passed = self.passed_line, self.passed_samples, self.passed_source_ns, self.passed_seen_ns
       self.reset()
       self.last_model_ns, self.previously_enabled = now, True
       self.queue_sign_ns, self.queue_line = queue_sign_ns, queue_line
       self.rolling_queue_track, self.rolling_queue_source_ns = rolling_queue_track, rolling_queue_source_ns
       self.override_until_ns = override_until_ns
+      self.passed_line, self.passed_samples, self.passed_source_ns, self.passed_seen_ns = passed
       return StopPlan(model_ns=now)
     if available and (frame.light or frame.raw_model_stopped) or frame.sign or self.queue_line is not None:
       if not frame.standstill:
