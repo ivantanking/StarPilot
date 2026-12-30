@@ -6,6 +6,7 @@
 #include "selfdrive/pandad/aol_wire.h"
 #include "openpilot/starpilot/car/honda/aol_policy.h"
 #include "openpilot/starpilot/car/mazda/aol_policy.h"
+#include "openpilot/starpilot/car/gwm/aol_policy.h"
 #include "openpilot/starpilot/car/rivian/aol_policy.h"
 #include "openpilot/starpilot/car/volkswagen/aol_policy.h"
 #include "openpilot/starpilot/car/chrysler/aol_policy.h"
@@ -492,6 +493,7 @@ void pandad_run(std::vector<Panda *> &pandas) {
   RateKeeper rk("pandad", 100);
   SubMaster sm({"selfdriveState", "deviceState", "carState", "carControl", "aolIntentWire"});
   SubMaster axis_sm({"aolAxisState"});
+  std::optional<SubMaster> vw_button_sm;
   bool watch_vw_long = false;
   PubMaster pm({"can", "pandaStates", "peripheralState", "aolSafetyWire"});
   PandaSafety panda_safety(pandas);
@@ -499,7 +501,7 @@ void pandad_run(std::vector<Panda *> &pandas) {
   Panda *previous_aol_owner = nullptr;
   bool engaged = false;
   bool is_onroad = false;
-  constexpr AolSafetyProfile aol_profiles[] = {HONDA_AOL_PROFILE, HONDA_STOCK_AOL_PROFILE, HONDA_NIDEC_AOL_PROFILE, HYUNDAI_AOL_PROFILE, HYUNDAI_CLASSIC_AOL_PROFILE, HYUNDAI_LEGACY_AOL_PROFILE, GM_AOL_PROFILE, FORD_AOL_PROFILE, MAZDA_AOL_PROFILE, RIVIAN_AOL_PROFILE, CHRYSLER_AOL_PROFILE, TESLA_PREAP_AOL_PROFILE, TESLA_SCREEN_AOL_PROFILE, TOYOTA_AOL_PROFILE, NISSAN_AOL_PROFILE, VOLKSWAGEN_STOCK_AOL_PROFILE, VOLKSWAGEN_LONG_AOL_PROFILE, VOLKSWAGEN_MEB_AOL_PROFILE, VOLKSWAGEN_PQ_AOL_PROFILE, SUBARU_AOL_PROFILE, VOLVO_AOL_PROFILE};
+  constexpr AolSafetyProfile aol_profiles[] = {HONDA_AOL_PROFILE, HONDA_STOCK_AOL_PROFILE, HONDA_NIDEC_AOL_PROFILE, HYUNDAI_AOL_PROFILE, HYUNDAI_CLASSIC_AOL_PROFILE, HYUNDAI_LEGACY_AOL_PROFILE, GM_AOL_PROFILE, GWM_AOL_PROFILE, FORD_AOL_PROFILE, MAZDA_AOL_PROFILE, RIVIAN_AOL_PROFILE, CHRYSLER_AOL_PROFILE, TESLA_PREAP_AOL_PROFILE, TESLA_SCREEN_AOL_PROFILE, TOYOTA_AOL_PROFILE, NISSAN_AOL_PROFILE, VOLKSWAGEN_STOCK_AOL_PROFILE, VOLKSWAGEN_LONG_AOL_PROFILE, VOLKSWAGEN_MEB_AOL_PROFILE, VOLKSWAGEN_PQ_AOL_PROFILE, SUBARU_AOL_PROFILE, VOLVO_AOL_PROFILE};
   const AolProfileRegistry aol_registry{aol_profiles, std::size(aol_profiles)};
   AolAxisNegotiator aol_negotiator(aol_registry);
   VolkswagenManualAolStartupPoll vw_startup_poll;
@@ -530,6 +532,23 @@ void pandad_run(std::vector<Panda *> &pandas) {
     // radar regulating alone. Only wake on a new MQB longitudinal request.
     const bool scheduled_poll = rk.frame() % 10 == 0 || vw_startup_poll.due(rk.frame()) || retry_lightning_axis;
     if (scheduled_poll || watch_vw_long) axis_sm.update(0);
+    if (watch_vw_long && !scheduled_poll) {
+      if (!vw_button_sm) vw_button_sm.emplace(std::vector<const char *>{"carState"});
+      vw_button_sm->update(0);
+      if (vw_button_sm->updated("carState") && vw_button_sm->allAliveAndValid({"carState"}) &&
+          axis_sm.allAliveAndValid({"aolAxisState"})) {
+        auto state = (*vw_button_sm)["carState"];
+        auto cs = state.getCarState();
+        auto axis = axis_sm["aolAxisState"].getAolAxisState();
+        if (cs.getCanValid() && !cs.getCanTimeout() && !cs.getAccFaulted() && axis.getQualified() &&
+            volkswagen_wait_for_long_request(cs.getButtonEnable(), axis.getDesiredLongitudinal(),
+                                             axis.getSourceCarStateMonoTime(), state.getLogMonoTime(), aol_monotonic_ns(),
+                                             rk.nextFrameTime() * 1000. - millis_since_boot())) {
+          // Only listen for a new axis. carState cannot request or authorize control.
+          axis_sm.update(2);
+        }
+      }
+    }
     const bool vw_long_wakeup = watch_vw_long && !scheduled_poll && axis_sm.updated("aolAxisState") &&
         axis_sm.allAliveAndValid({"aolAxisState"}) && axis_sm["aolAxisState"].getAolAxisState().getQualified() &&
         axis_sm["aolAxisState"].getAolAxisState().getDesiredLongitudinal();
