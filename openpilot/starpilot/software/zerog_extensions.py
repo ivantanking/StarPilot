@@ -4,17 +4,19 @@ import json
 import re
 from pathlib import Path
 
+from openpilot.starpilot.software.zerog_plan import REF as REF, dependency as dependency, spec as spec
+
 API = 1
 DIRECTORY = ".zerog-extensions"
 NAME = r"[a-z][a-z0-9_]{0,47}"
 KEY = r"[A-Za-z_][A-Za-z0-9_]{0,63}"
-REF = r"(github|gitlab)[.]com/([A-Za-z0-9_][A-Za-z0-9_.-]*(?:/[A-Za-z0-9_][A-Za-z0-9_.-]*){1,5})@([A-Za-z0-9_][A-Za-z0-9_./-]*)#([A-Za-z0-9_][A-Za-z0-9_.-]*)"
 # Public names survive source moves. Each slot is checked against the target release before activation.
 BINDINGS = {
   "model.action": "openpilot.selfdrive.modeld.modeld:get_action_from_model",
   "model.inference": "openpilot.selfdrive.modeld.modeld:ModelState.run",
   "starport.turn": "openpilot.starpilot.system.starport.nav_status:turn_message",
   "audio.load": "openpilot.selfdrive.ui.soundd:Soundd.load_sounds",
+  "longitudinal.controller": "openpilot.selfdrive.controls.lib.longcontrol:LongControl.update",
   "lateral.controller": "openpilot.selfdrive.controls.lib.lateral_controller_factory:create_lateral_controller",
   "navigation.approach": "openpilot.starpilot.navigation.intent:approach_profile",
   "navigation.turn": "openpilot.starpilot.navigation.intent:turn_speed",
@@ -47,17 +49,13 @@ STREAMS = {
 EVENTS = ("startup", "tick", "engage", "disengage", "onroad", "offroad", "action", "can", "message", *STREAMS)
 SURFACES = ("home", "road", "galaxy", "galaxy.home", "galaxy.navigation", "galaxy.models", "galaxy.system", "galaxy.starport")
 ACCESS = ("storage", "network", "hardware", "audio", "driving", "python", "location", "vehicle", "navigation",
-          "sensors", "actions", "display", "models", "can", "messages")
-ROOT_KEYS = {"version", "access", "views", "service", "bindings", "imports", "exports", "models", "sounds", "style", "aliases"}
+          "sensors", "actions", "display", "models", "can", "messages", "head_pose")
+ROOT_KEYS = {"version", "access", "views", "service", "workers", "bindings", "imports", "exports", "models", "sounds", "style", "aliases"}
 
 
 def require(ok, why):
   if not ok:
     raise ValueError("ZeroG extension · " + why)
-
-
-def spec(item):
-  return item.get("port", {}).get("extension", {})
 
 
 def enabled(component, values):
@@ -73,14 +71,6 @@ def secret_file(root, item, key):
 def location(manifest):
   require(isinstance(manifest, str) and re.fullmatch("[a-f0-9]{64}", manifest), "Invalid module identity")
   return DIRECTORY + "/" + manifest
-
-
-def dependency(ref):
-  match = re.fullmatch(REF, ref)
-  require(match and len(ref) <= 256, "Use host/owner/repo@branch#id for library imports")
-  host, project, branch, module = match.groups()
-  key = hashlib.sha256(json.dumps([host, project, branch], separators=(",", ":")).encode()).hexdigest()[:20]
-  return key, module
 
 
 def records(values, limit, pattern, message):
@@ -103,6 +93,21 @@ def validate(item, files):
             "Invalid extension file " + path)
     if path.endswith(".py"):
       needed.add("python")
+  workers = ext.get("workers", {})
+  require(type(workers) is dict and len(workers) <= 6 and ("workers" not in ext or workers), "Declare one to six workers")
+  outputs = []
+  for name, cfg in workers.items():
+    require(re.fullmatch(NAME, name) and f"extension/worker_{name}.py" in files, "Supply extension/worker_NAME.py for each worker")
+    require(type(cfg) is dict and cfg.keys() <= {"mode", "intervalMs", "when", "outputs"} and cfg.get("mode") in ("driving", "parked"),
+            "Choose driving or parked for each worker")
+    interval = cfg.get("intervalMs", 1000)
+    require(type(interval) is int and 10 <= interval <= 60000, "Worker interval must be 10–60000 ms")
+    require("when" not in cfg or cfg["when"] in toggles, "The worker switch must be a declared toggle")
+    records(cfg.get("outputs", []), 8, NAME, "Invalid worker output")
+    outputs.extend(cfg.get("outputs", []))
+  records(outputs, 8, NAME, "Declare at most eight snapshots with one writer per name")
+  if outputs:
+    needed.add("storage")
   service = ext.get("service")
   if service is not None:
     require(type(service) is dict and not service.keys() - {"events", "period", "mode", "when", "can", "publish", "subscribe"}
@@ -176,6 +181,9 @@ def validate(item, files):
   aliases = ext.get("aliases", {})
   bindings = ext.get("bindings", {})
   require(type(bindings) is dict and len(bindings) <= 64 and type(aliases) is dict and aliases.keys() <= bindings.keys(), "Invalid bindings or aliases")
+  if "head_pose" in access:
+    require("road.render" in bindings, "Head pose requires the road.render binding")
+    needed.add("display")
   if bindings:
     from openpilot.starpilot.software import zerog_hooks
     require("extension/hooks.py" in files and not item["port"].get("hooks"), "Put extension bindings in extension/hooks.py")
@@ -214,7 +222,7 @@ def validate(item, files):
     require(service and event in service["events"] and name in files and name.endswith(".wav"), "Missing audio file or event")
     needed.add("audio")
   require(not needed - set(access), "Declare access to " + ", ".join(sorted(needed - set(access))))
-  require(service or views or bindings or exports or "models" in ext or "style" in ext, "Empty extension")
+  require(service or workers or views or bindings or exports or "models" in ext or "style" in ext, "Empty extension")
 
 
 def active(root, slot):
@@ -246,7 +254,7 @@ def resolve(item, source):
       require(hooks.options(value).get("optional"), f"Missing required binding {key}")
       skipped.append(key)
   if skipped:
-    require(resolved or ext.get("service") or ext.get("views"), "All bindings unavailable")
+    require(resolved or ext.get("workers") or ext.get("service") or ext.get("views"), "All bindings unavailable")
   return resolved, skipped
 
 
@@ -259,9 +267,14 @@ def folder(root: Path, item):
 def check_component(name, code, ext):
   import ast
   names = {"service.py": ["handle"] if "service" in ext else [], "library.py": ext.get("exports", [])}
+  names.update({f"worker_{key}.py": ["step"] for key in ext.get("workers", {})})
   for function in names.get(name, []):
     matches = [fn for fn in ast.parse(code).body if isinstance(fn, ast.FunctionDef) and fn.name == function]
     require(len(matches) == 1, f"Define {function} in extension/{name}")
+    if function == "step" and name.startswith("worker_"):
+      args = matches[0].args
+      require(len(args.posonlyargs + args.args) == 1 and not args.kwonlyargs and not matches[0].decorator_list,
+              "Use def step(context) in " + name)
     if name == "service.py":
       args = matches[0].args
       require(len(args.posonlyargs + args.args) == 3 and not args.kwonlyargs and not matches[0].decorator_list,
@@ -272,7 +285,7 @@ def check(item, directory, source):
   from openpilot.starpilot.software import zerog_hooks
   ext = spec(item)
   bindings, skipped = resolve(item, source)
-  for name in ("service.py", "library.py", "hooks.py"):
+  for name in ("service.py", "library.py", "hooks.py", *(f"worker_{key}.py" for key in ext.get("workers", {}))):
     file = directory / name
     if file.exists():
       check_component(name, file.read_bytes(), ext)
@@ -307,7 +320,7 @@ def stage(items, dest, source, env, run, allowed):
   (path / "index.json").write_text(json.dumps(index, sort_keys=True))
   if any(spec(i).get("bindings") or any(v["surface"] in ("home", "road") for v in spec(i).get("views", [])) for i in items):
     (path / "hooks").touch()
-  if any(spec(i).get("service") for i in items):
+  if any(spec(i).get("service") or spec(i).get("workers") for i in items):
     (path / "services").touch()
   # Preflight callbacks in a bounded disposable child only after local approval.
   if any("python" in spec(i)["access"] for i in items):
@@ -401,6 +414,10 @@ if __name__ == "__main__":
   root = Path(sys.argv[2])
   for module in modules:
     contract = spec(module)
+    for name in contract.get("workers", {}):
+      step = code_module(root, module, modules, "worker_" + name).step
+      require(inspect.isfunction(step) and not inspect.iscoroutinefunction(step) and not inspect.isgeneratorfunction(step), "Use a synchronous worker step")
+      inspect.signature(step).bind({})
     if contract.get("service"):
       inspect.signature(code_module(root, module, modules, "service").handle).bind("startup", {}, {})
     if contract.get("exports"):

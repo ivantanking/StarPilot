@@ -211,3 +211,21 @@ test("Catalog refresh cannot silently drop or replace part of the queue", () => 
   vm.reviewQueue()
   assert.match(vm.error, /second changed/)
 })
+
+test("A partial catalog refresh identifies the unavailable repo on open and during Check all", async () => {
+  const vm = page()
+  vm.requestState = async action => action === "refreshStore"
+    ? { ...vm.state, featuredFailures: ["owner/other"], message: "Couldn’t check owner/other." }
+    : { ...vm.state, storeDue: true, featuredFailures: [], message: "" }
+  await vm.run()
+  assert.match(vm.message, /owner\/other/)
+  await vm.run("refreshAll")
+  assert.match(vm.message, /Checked 1 of 2/)
+  assert.match(vm.error, /owner\/other/)
+})
+
+test("Review spells out read-only head tracking access", () => {
+  const vm = page()
+  assert.equal(vm.accessLabel({ access: ["display", "head_pose"] }), "display, Head position and rotation (read-only)")
+  assert.equal(vm.accessLabel({ access: [] }), "No optional APIs")
+})
