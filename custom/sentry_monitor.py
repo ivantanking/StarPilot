@@ -12,14 +12,34 @@ from msgq.visionipc import VisionIpcClient
 from cereal.visionipc import VisionStreamType
 
 # ================= 推播與哨兵參數設定 =================
-PUSH_METHOD = "ntfy"                    # 選擇推播方式: "ntfy" 或 "telegram"
+def _read_local_setting(path, default=""):
+    """讀取車上本機設定檔 (不在 git repo 內) 的第一行內容。
 
-# [選項 A] ntfy.sh 設定 (推薦：免申請 API，手機裝 ntfy App 訂閱即可)
+    安全考量: 本 repo 是公開 fork，任何寫死在程式碼裡的 token
+    都會被 2 小時同步推上 GitHub 公開，任何人都能冒用 bot。
+    因此 Telegram token 只存放在車上的 /data/tailscale/tg_token.txt
+    (chmod 600)，程式啟動時才讀進來；檔案不存在或讀不到時
+    回傳 default，讓沒有放 token 的車/分支自動退回 ntfy。
+    """
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            value = f.read().strip()
+        return value if value else default
+    except OSError:
+        return default
+
+# [選項 A] ntfy.sh 設定 (免費附件上限 2MB，30 秒雙鏡頭影片會超限被拒)
 NTFY_TOPIC = "ivan_es300h_sentry_9988"  # 請確認與你手機 App 訂閱的頻道名稱一致
 
-# [選項 B] Telegram Bot 設定 (若 PUSH_METHOD 設為 "telegram" 時使用)
-TG_BOT_TOKEN = "你的_BOT_TOKEN"
-TG_CHAT_ID = "你的_CHAT_ID"
+# [選項 B] Telegram Bot 設定 (附件上限 50MB，可傳原畫質哨兵影片)
+# token 只讀車上檔案，絕不寫進 repo；chat id 不是憑證，
+# 可放 /data/tailscale/tg_chat_id.txt 覆寫，沒放就用預設值。
+TG_BOT_TOKEN = _read_local_setting("/data/tailscale/tg_token.txt", "")
+TG_CHAT_ID = _read_local_setting("/data/tailscale/tg_chat_id.txt", "6923820189")
+
+# 推播方式自動選擇: 車上有 token 檔就用 Telegram 傳照片+影片，
+# 沒有 token (例如其他車或還沒設定) 就維持原本的 ntfy 行為。
+PUSH_METHOD = "telegram" if TG_BOT_TOKEN else "ntfy"
 
 # 靈敏度、雙鏡頭錄影與保護參數
 DUAL_CAM_MODE = True                    # True = 前廣角 + 車內雙鏡頭上下拼接; False = 僅前廣角鏡頭
@@ -135,13 +155,14 @@ def resize_to_width(bgr, target_w=960):
     return cv2.resize(bgr, (target_w, target_h))
 
 def send_media_alert(title, message, file_path=None, is_video=False, priority="high"):
-    """發送文字、照片或影片推播至手機"""
+    """發送文字、照片或影片推播至手機，並檢查 HTTP 狀態碼確認真的送達"""
+    resp = None
     try:
         if PUSH_METHOD == "ntfy":
             ntfy_url = "https://ntfy.sh" + "/" + NTFY_TOPIC
             if file_path and os.path.exists(file_path):
                 with open(file_path, "rb") as f:
-                    requests.put(
+                    resp = requests.put(
                         ntfy_url,
                         data=f,
                         headers={
@@ -154,7 +175,7 @@ def send_media_alert(title, message, file_path=None, is_video=False, priority="h
                         timeout=30
                     )
             else:
-                requests.post(
+                resp = requests.post(
                     ntfy_url,
                     data=message.encode("utf-8"),
                     headers={
@@ -169,22 +190,27 @@ def send_media_alert(title, message, file_path=None, is_video=False, priority="h
             if file_path and os.path.exists(file_path):
                 endpoint = "sendVideo" if is_video else "sendPhoto"
                 field_name = "video" if is_video else "photo"
-                url = "https://telegram.org" + "/bot" + TG_BOT_TOKEN + "/" + endpoint
+                url = "https://api.telegram.org" + "/bot" + TG_BOT_TOKEN + "/" + endpoint
                 with open(file_path, "rb") as f:
-                    requests.post(
+                    resp = requests.post(
                         url,
                         data={"chat_id": TG_CHAT_ID, "caption": f"🚨 {title}\n\n{message}"},
                         files={field_name: f},
-                        timeout=30
+                        timeout=60
                     )
             else:
-                url = "https://telegram.org" + "/bot" + TG_BOT_TOKEN + "/sendMessage"
-                requests.post(
+                url = "https://api.telegram.org" + "/bot" + TG_BOT_TOKEN + "/sendMessage"
+                resp = requests.post(
                     url,
                     data={"chat_id": TG_CHAT_ID, "text": f"🚨 {title}\n\n{message}"},
                     timeout=10
                 )
-        print(f"手機推播發送成功！({'影片' if is_video else '照片/文字'})")
+        # 檢查 HTTP 狀態碼: 4xx/5xx 代表被伺服器拒絕 (例如 ntfy 附件超限、
+        # Telegram token/chat id 錯誤)，必須印出失敗原因，不能假裝成功
+        if resp is not None and resp.status_code >= 400:
+            print(f"推播發送失敗: HTTP {resp.status_code} {resp.text[:200]}")
+        else:
+            print(f"手機推播發送成功！({'影片' if is_video else '照片/文字'})")
     except Exception as e:
         print(f"推播發送失敗: {e}")
 
