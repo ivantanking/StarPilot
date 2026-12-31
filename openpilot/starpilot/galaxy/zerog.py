@@ -251,14 +251,14 @@ def module_values(item, previous):
   return result
 
 
-def package(source, item):
+def package(source, item, *, declaration=None):
   module = item["id"]
   require(re.fullmatch(SLUG, module) and re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9.-]+)?", label(item["version"], 48)))
   prerelease = "-" in item["version"] or source.get("branch") == "beta"
   channel = item.get("channel", "beta" if prerelease else "stable")
-  experimental = item.get("experimental", False)
+  experimental = item.get("experimental", declaration)
   require(channel in ("stable", "beta") and (not prerelease or channel == "beta"), "Invalid release channel")
-  require(type(experimental) is bool, "Experimental must be true or false")
+  require(type(experimental) is bool, f"{module} must set experimental to true or false")
   files = item["files"]
   deleted = item.get("deleted", [])
   require(isinstance(deleted, list) and len(deleted) <= 256 and (not deleted or item.get("base")))
@@ -302,7 +302,6 @@ def package(source, item):
   if payload == {"vehicle.json"} and not base:
     kind, changes = "Vehicle", ["Manual selection · Dashcam Mode only"]
   elif payload == {"models.json"} and not base:
-    require(experimental, "Driving models must be marked experimental")
     kind, changes = "Models", ["Adds driving models from the author’s repository. Models run as code.",
                                "The author can add models without a new package version"]
   elif payload <= LIMITS.keys() - {"vehicle.json", "models.json"} and not base:
@@ -327,7 +326,7 @@ def package(source, item):
     settings_schema([*settings, *starboard.rows(board)])
     changes = ["StarBoard", f'{len(board["styles"])} styles', "Panels, road and widgets"]
   if "port" in item:
-    require(kind == "Source" and experimental and not deleted, "External ports require experimental source without deletions")
+    require(kind == "Source" and not deleted, "External ports require source without deletions")
     try:
       native.validate_port(item)
     except ValueError as e:
@@ -494,7 +493,7 @@ def parse_catalog(source, index):
     if group["format"] > plan.FORMAT:
       unsupported += len(group["modules"])
       continue
-    packages.extend(parse_group(source, group))
+    packages.extend(parse_group(source, group, index.get("experimental", {})))
   require(len(packages) + unsupported <= 64 and len({p["id"] for p in packages}) == len(packages), "Duplicate or excessive module IDs")
   if unsupported:
     source["unsupported"] = unsupported
@@ -519,7 +518,7 @@ def parse_catalog(source, index):
   return source
 
 
-def parse_group(source, index):
+def parse_group(source, index, declarations=None):
   modules = index["modules"]
   require(type(index["format"]) is int and 1 <= index["format"] <= plan.FORMAT and type(modules) is list and 1 <= len(modules) <= 64,
           "Invalid ZeroG catalog")
@@ -541,7 +540,16 @@ def parse_group(source, index):
   require(index["format"] >= 4 or not any("depends" in m or "conflicts" in m for m in modules), "Package relationships need catalog format 4")
   require(index["format"] >= 3 or not any("port" in m for m in modules), "External ports need catalog format 3")
   require(index["format"] >= 2 or not any("requiredProvider" in m for m in modules), "Cloud requirements need catalog format 2")
-  packages = [package(source, item) for item in modules]
+  # Format 1 catalogs can declare false beside a package to preserve its original approval hash.
+  if declarations is None:
+    declarations = index.get("experimental", {})
+  require(type(declarations) is dict and all(v is False for v in declarations.values()), "Invalid experimental declaration")
+  packages = []
+  for item in modules:
+    declared = declarations.get(item["id"])
+    if declared is not None:
+      require("experimental" not in item and "port" not in item, "Conflicting experimental declaration")
+    packages.append(package(source, item, declaration=declared))
   require(index["format"] >= 12 or not any(plan.advanced(pkg) for pkg in packages), "These features require catalog format 12")
   require(index["format"] >= 15 or not any(plan.drive_events(pkg) for pkg in packages), "Driving events require catalog format 15")
   require(index["format"] >= 14 or not any(plan.workers(pkg) for pkg in packages), "Background workers require catalog format 14")
@@ -691,6 +699,51 @@ def confirm_release(payload, item, local):
     require(payload.get("beta") is True, "Confirm you want this beta release.")
   if item.get("experimental"):
     require(payload.get("experimental") is True, "Confirm you want this experimental package.")
+  elif "port" in item or item.get("kind") == "Models":
+    require(payload.get("risk") is True, "Acknowledge the startup risk of running this code.")
+
+
+PROVIDER_NOTICE = "Requires Konik instead of comma connect"
+
+
+def clear_inferred_provider(item, source):
+  # Older listings copied an inferred requirement into the install record. Only
+  # the original catalog entry can distinguish it from an author's requirement.
+  if (item.get("requiredProvider") != "konik" or PROVIDER_NOTICE not in item.get("changes", ()) or
+      not item.get("port") or policy.isolated(item) or item["source"] != source["id"]):
+    return False
+  for pkg in source["packages"]:
+    if pkg["id"] == item["id"] and pkg["manifest"] == item["manifest"] and "requiredProvider" not in pkg:
+      del item["requiredProvider"]
+      item["changes"].remove(PROVIDER_NOTICE)
+      return True
+  return False
+
+
+def refresh_installed_providers(root, state):
+  good = state.get("native", {}).get("good")
+  items = [*state["installed"], *(native.members(good) if good else [])]
+  pending = [i for i in items if i.get("requiredProvider") and PROVIDER_NOTICE in i.get("changes", ()) and not policy.isolated(i)]
+  if not pending:
+    return False
+  # Use only the local cache. A missing, corrupt or newer catalog proves nothing.
+  sources, _, _ = featured.load(root, {})
+  for key in state["sources"]:
+    if key == "default" or key.startswith("default-"):
+      continue
+    try:
+      source = load_catalog(root, key)
+      sources[source["id"]] = source
+    except featured.ERRORS:
+      continue
+  changed = False
+  for item in pending:
+    if source := sources.get(item["source"]):
+      try:
+        changed |= clear_inferred_provider(item, source)
+      except (KeyError, TypeError, AttributeError):
+        continue
+  return changed
 
 
 def listing(source, bundled, entries):
@@ -711,10 +764,6 @@ def listing(source, bundled, entries):
       pkg.update(kind="Port", changes=["Native vehicle software", "Restart required", "Uses StarPilot Panda firmware"])
       if pin["native"]["dashcam"]:
         pkg["changes"].append("Dashcam Mode only")
-    if policy.isolated(pkg):
-      pkg["requiredProvider"] = "konik"
-    if pkg.get("requiredProvider") and pkg["kind"] != "Source":
-      pkg["changes"] = [*pkg["changes"], "Requires Konik instead of comma connect"]
   return dict(source, packages=list(packages.values()))
 
 
@@ -841,13 +890,28 @@ def isolation(installed):
   return [list(key) for key in pool if key in disabled] if not disabled & pinned else []
 
 
+def migrate_secrets(root, installed):
+  # Run under the transaction lock while the previous manifest is still authoritative.
+  private = root / "private"
+  if not private.is_dir() or private.is_symlink():
+    return
+  moved = False
+  for item in installed:
+    for target, legacy in native.extensions.secret_files(root, item).values():
+      if native.extensions.saved_secret((target, legacy)) == legacy:
+        legacy.rename(target)
+        moved = True
+  if moved:
+    sync_dir(private)
+
+
 def clean(root, state):
   saved = [p for _, items in history.entries(root) for p in items]
   retained = set(state["sources"]) | {v for i in state["installed"] + saved for v in i["assets"].values() if type(v) is str}
   private = root / "private"
   if private.is_dir() and not private.is_symlink():
-    keep_private = {native.extensions.secret_file(root, i, r["id"]) for i in state["installed"]
-                    for r in i.get("settings", []) if r["type"] == "secret"}
+    keep_private = {native.extensions.saved_secret(paths) for item in state["installed"]
+                    for paths in native.extensions.secret_files(root, item).values()}
     for path in private.iterdir():
       if re.fullmatch("[0-9a-f]{64}", path.name) and path not in keep_private:
         path.unlink(missing_ok=True)
@@ -959,12 +1023,13 @@ class _Transaction:
         item = lookup(self.state["installed"], payload["id"], payload["source"])
         row = lookup(module_rows(item), payload["key"])
         require(row["type"] == "secret" and valid_setting(row, payload["value"]), "Invalid private setting")
-        path = native.extensions.secret_file(self.root, item, row["id"])
+        path, legacy = native.extensions.secret_files(self.root, item)[row["id"]]
         path.parent.mkdir(mode=0o700, exist_ok=True)
         require(not self.root.is_symlink() and not path.parent.is_symlink() and self.allowed())
         if payload["value"]:
           save(path, payload["value"].encode(), self.allowed)
-        else:
+        legacy.unlink(missing_ok=True)
+        if not payload["value"]:
           path.unlink(missing_ok=True)
         sync_dir(path.parent)
         self.message = "Private field updated. Restart the service to apply."
@@ -1155,6 +1220,7 @@ class _Transaction:
         require(source["project"], "This source has been retired.")
         confirm_owner(payload, source, item["id"], item["commit"])
         confirm_release(payload, item, self.local)
+        clear_inferred_provider(item, source)
         require(native.provider_ready(item), native.PROVIDER_MESSAGE)
         check_inputs(item)
         self.approval = item
@@ -1176,7 +1242,8 @@ class _Transaction:
     elif self.action == "restore":
       require(self.local and payload.get("authorize") == payload["key"] and not self.state.get("native", {}).get("trial"),
               "Review the restore point and approve it directly from Galaxy.")
-      self.state["installed"] = history.restore(self.root, payload["key"], {s["id"] for s in self.sources if s["project"]}, self.vehicle)
+      sources = {s["id"]: s for s in self.sources if s["project"]}
+      self.state["installed"] = history.restore(self.root, payload["key"], sources, self.vehicle)
       self.message = "Restored modules and settings."
     elif self.action == "disableBlocked":
       self.blocked = compat.blocked(self.root, self.state)
@@ -1270,13 +1337,14 @@ class _Transaction:
         require(len(encode(dict(self.state, native=meta))) + 1024 <= MAX_STATE, "ZeroG storage limit reached")
     require(len(raw) <= MAX_STATE, "ZeroG storage limit reached")
     with compat.exclusive(Invalid):
-      require(encode(read_state(self.root).get("native")) == self.old_native, "Port state changed during startup. Reload ZeroG.")
+      current = read_state(self.root)
+      require(encode(current.get("native")) == self.old_native, "Port state changed during startup. Reload ZeroG.")
       if self.action == "apply":
-        require(read_state(self.root)["installed"] == json.loads(self.previous)
+        require(current["installed"] == json.loads(self.previous)
                 and self.vehicle() == self.selection_vehicle, "Setup changed. Review again.")
         require(all(native.provider_ready(i) for i in self.changes), native.PROVIDER_MESSAGE)
       if self.action == "disableBlocked":
-        require(compat.blocked(self.root, read_state(self.root)) == self.blocked, "Update changed. Check again.")
+        require(compat.blocked(self.root, current) == self.blocked, "Update changed. Check again.")
       if self.old_vehicle and self.state["active"].get("vehicle.json") != self.old_vehicle and self.selection is not None:
         selected = self.selection()
         require(selected.readable and selected.valid and selected.platform != self.old_vehicle["platform"],
@@ -1294,6 +1362,8 @@ class _Transaction:
           self.previous != encode(self.installed) and not self.recovery and not self.state.get("native", {}).get("trial")):
         point = history.remember(self.root, self.previous, self.allowed, pending=True)
       try:
+        if current["installed"] != self.installed:
+          migrate_secrets(self.root, current["installed"])
         save(self.root / "state.json", raw, self.allowed)
       except (OSError, Invalid):
         if point:
@@ -1349,8 +1419,8 @@ class _Transaction:
       item["settings"] = module_rows(original) if item["kind"] != "Source" else []
       item["settingValues"] = module_values(original, original)
       if self.local:
-        item["configured"] = [r["id"] for r in item["settings"] if r["type"] == "secret"
-                              and native.extensions.secret_file(self.root, item, r["id"]).is_file()]
+        item["configured"] = [key for key, paths in native.extensions.secret_files(self.root, item).items()
+                              if native.extensions.saved_secret(paths)]
       item["trusted"] = bool(trust.approval(item, self.entries))
       if item["enabled"] and not self.recovery and item.get("port", {}).get("radar") == 2:
         item["radarReport"] = native.zerog_radar.last_report(item)
@@ -1379,20 +1449,25 @@ class _Transaction:
         annotate(pkg, source["id"])
     for pkg in current:
       annotate(pkg, pkg["source"])
-    provider_revision = None
-    if self.local and not self.recovery:
-      affected = [i for i in [*current, *(p for s in self.sources for p in s["packages"])] if policy.isolated(i)]
-      if affected:
-        try:
-          from openpilot.starpilot.connect import provider
-          status = provider.status()
-          if status["active"] != "konik" and not status["restartRequired"]:
-            provider_revision = status["revision"]
-        except (OSError, KeyError, ValueError, TypeError):
-          pass
-        for package in affected:
-          package["requiredProvider"] = "konik"
-          package["providerRevision"] = provider_revision
+    # Derived requirements belong in the response, never in the installed manifest.
+    affected = []
+    for package in [*current, *(p for s in self.sources for p in s["packages"])]:
+      if policy.isolated(package):
+        affected.append(package)
+        package["requiredProvider"] = "konik"
+      if package.get("requiredProvider") and package["kind"] != "Source" and PROVIDER_NOTICE not in package["changes"]:
+        package["changes"] = [*package["changes"], PROVIDER_NOTICE]
+    if affected and self.local and not self.recovery:
+      provider_revision = None
+      try:
+        from openpilot.starpilot.connect import provider
+        status = provider.status()
+        if status["active"] != "konik" and not status["restartRequired"]:
+          provider_revision = status["revision"]
+      except (OSError, KeyError, ValueError, TypeError):
+        pass
+      for package in affected:
+        package["providerRevision"] = provider_revision
     return {"accent": self.state["active"].get("starboardAccent"), "safeMode": safe_mode(self.root), "native": native.summary(self.state),
             "revision": self.revision(), "storeDue": self.due, "featuredFailures": self.failed, "local": self.local,
             "history": history.summaries(self.root) if self.local and not self.recovery else [],

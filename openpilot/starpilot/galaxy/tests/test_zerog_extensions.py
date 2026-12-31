@@ -29,6 +29,23 @@ def package(item, files):
   return dict(zg.package(SOURCE, item), source="test", enabled=True, assets={}, slot=SLOT)
 
 
+@pytest.mark.parametrize("flag", [True, False])
+def test_extension_label_is_independent_of_approval(flag):
+  item = module(["python"], service={"events": ["tick"]})
+  item["experimental"] = flag
+  pkg = package(item, {"extension/service.py": b"def handle(event, data, ctx): pass"})
+  assert pkg["experimental"] is flag
+  approval = {"port": pkg["manifest"], "extension": pkg["manifest"]}
+  with pytest.raises(zg.Invalid, match="experimental|startup risk"):
+    zg.confirm_release(approval, pkg, True)
+  approval["experimental" if flag else "risk"] = True
+  zg.confirm_release(approval, pkg, True)
+  with pytest.raises(zg.Invalid, match="direct local"):
+    zg.confirm_release(approval, pkg, False)
+  with pytest.raises(zg.Invalid, match="authorize this extension"):
+    zg.confirm_release(dict(approval, extension="0" * 64), pkg, True)
+
+
 def service():
   item = module(["display", "python", "actions"], service={"events": ["tick", "action"], "period": 5, "mode": "parked"},
                 views=[{"id": "view", "title": "View", "surface": "galaxy", "key": "count", "action": "reset"}])
@@ -428,6 +445,80 @@ def test_provider_is_derived_and_only_applied_after_restart(tmp_path, monkeypatc
   assert policy.isolated(item)
   (tmp_path / "provider.json").write_text("invalid")
   assert not zg.native.provider_ready(item)
+
+
+@pytest.mark.parametrize("target", ["schedule_teardown", "handle_get_stream@async"])
+@pytest.mark.parametrize("access", [["python"], ["python", "driving"]])
+def test_live_view_binding_does_not_require_konik(target, access):
+  files = {"extension/hooks.py": b"def hold(next_call, settings, *args, **kwargs): pass"}
+  item = module(access, bindings={"openpilot.system.webrtc.webrtcd:" + target: "hold"})
+  pkg = package(item, files)
+  assert not zg.policy.required(pkg)
+  assert zg.native.provider_ready(pkg)
+  assert "requiredProvider" not in zg.listing(dict(SOURCE, id="test", packages=[pkg]), {}, [])["packages"][0]
+
+
+@pytest.mark.parametrize("target", ["navigation.turn", "model.inference", "planner.longitudinal"])
+def test_driving_permission_does_not_select_a_provider(target):
+  files = {"extension/hooks.py": b"def apply(next_call, settings, *args, **kwargs): pass"}
+  with pytest.raises(zg.Invalid, match="Declare access to driving"):
+    package(module(["python"], bindings={target: "apply"}), files)
+  pkg = package(module(["python", "driving"], bindings={target: "apply"}), files)
+  assert not zg.policy.required(pkg)
+  assert zg.policy.required(dict(pkg, requiredProvider="konik")) == "konik"
+
+
+@pytest.mark.parametrize("cached", ["matching", "explicit", "newer", "different-source", "missing"])
+def test_old_provider_warning_needs_exact_catalog_evidence(tmp_path, cached):
+  files = {"extension/hooks.py": b"def apply(next_call, settings, *args, **kwargs): pass"}
+  item = module(["python", "driving"], bindings={"navigation.speed": "apply"})
+  if cached == "explicit":
+    item["requiredProvider"] = "konik"
+  pkg = package(item, files)
+  catalog = dict(SOURCE, id="other" if cached == "different-source" else pkg["source"], packages=[pkg])
+  if cached == "newer":
+    catalog["packages"] = [dict(pkg, manifest="f" * 64)]
+  raw = zg.encode(catalog)
+  key = zg.digest(raw)
+  if cached != "missing":
+    (tmp_path / (key + ".json")).write_bytes(raw)
+  old = dict(pkg, requiredProvider="konik", changes=[*pkg["changes"], zg.PROVIDER_NOTICE])
+  state = {"sources": [key], "installed": [old], "native": {"good": dict(old, changes=old["changes"].copy())}}
+  assert zg.refresh_installed_providers(tmp_path, state) == (cached == "matching")
+  assert not zg.refresh_installed_providers(tmp_path, state)
+  for saved in (old, state["native"]["good"]):
+    assert saved["manifest"] == pkg["manifest"]
+    assert bool(zg.policy.required(saved)) == (cached != "matching")
+    assert (zg.PROVIDER_NOTICE in saved["changes"]) == (cached != "matching")
+
+
+def test_limit_changes_are_distinct_from_vehicle_metadata():
+  path = "opendbc_repo/opendbc/car/body/values.py"
+  base = b"class Params:\n  STEER_MAX = 100\n  BOSCH_ACCEL_MIN = -2\n  LABEL = 'a'\n"
+  assert not zg.policy.changes_limits(path, base, base.replace(b"'a'", b"'b'"))
+  assert not zg.policy.changes_limits(path, base, base.replace(b"100", b"100  # comment"))
+  assert zg.policy.changes_limits(path, base, base.replace(b"100", b"110"))
+  assert zg.policy.changes_limits(path, base, base.replace(b"-2", b"-3"))
+  assert zg.policy.changes_limits(path, base, b"")
+  assert zg.policy.changes_limits(path, None, b"self.STEER_DELTA_UP: int = 2")
+  assert zg.policy.changes_limits(path, None, b"ACCEL_MIN, ACCEL_MAX = -1, 1")
+  assert zg.policy.changes_limits(path, None, b"def get_pid_accel_limits(): return (-1, 2)")
+
+
+def test_output_checks_cover_hooks_aliases_and_system_files():
+  for target in ("lateral.controller", "longitudinal.controller", "opendbc.car.lateral:apply_driver_steer_torque_limits",
+                 "opendbc.car.interfaces:CarInterface.get_pid_accel_limits"):
+    path = ext.BINDINGS.get(target, target)
+    assert zg.policy.isolated(module(["python", "driving"], bindings={target: "apply"}))
+    assert zg.policy.isolated(module(["python", "driving"], bindings={"road.render": "apply"}, aliases={"road.render": [path]}))
+    assert zg.policy.isolated({"port": {"targets": {path: "apply"}}})
+  item = {"port": {"platforms": ["TEST"], "dashcam": False}}
+  for path in ("opendbc_repo/opendbc/car/body/carstate.py", "openpilot/selfdrive/modeld/modeld.py",
+               "openpilot/starpilot/navigation/intent.py", "openpilot/selfdrive/controls/lib/longitudinal_planner.py"):
+    assert not zg.policy.isolated(dict(item, files=[{"path": path}]))
+  for path in ("opendbc_repo/opendbc/car/body/carcontroller.py", "opendbc_repo/opendbc/safety/modes/body.h",
+               "openpilot/starpilot/car/ford/steering_limits.py", "openpilot/selfdrive/controls/lib/longcontrol.py"):
+    assert zg.policy.isolated(dict(item, files=[{"path": path}]))
 
 
 def test_offline_and_metered_service(tmp_path, monkeypatch):

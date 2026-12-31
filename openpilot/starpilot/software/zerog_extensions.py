@@ -2,6 +2,7 @@
 import hashlib
 import json
 import re
+import stat
 from pathlib import Path
 
 from openpilot.starpilot.software.zerog_plan import DRIVE_EVENTS as DRIVE_EVENTS, REF as REF, dependency as dependency, spec as spec
@@ -54,6 +55,15 @@ ACCESS = ("storage", "network", "hardware", "audio", "driving", "python", "locat
 ROOT_KEYS = {"version", "access", "views", "service", "workers", "bindings", "imports", "exports", "models", "sounds", "style", "aliases"}
 
 
+def driving_binding(target):
+  """Permission disclosure for the resolved target, independent of the upload provider."""
+  return BINDINGS.get(target, target).startswith((
+    "opendbc.car.", "openpilot.selfdrive.car.", "openpilot.selfdrive.controls.", "openpilot.selfdrive.modeld.",
+    "openpilot.starpilot.car.", "openpilot.starpilot.navigation.", "openpilot.starpilot.aol.", "openpilot.starpilot.flm.",
+    "openpilot.starpilot.lateral.", "openpilot.starpilot.longitudinal.", "openpilot.starpilot.curve_speed.",
+  ))
+
+
 def require(ok, why):
   if not ok:
     raise ValueError("ZeroG extension · " + why)
@@ -63,10 +73,30 @@ def enabled(component, values):
   return "when" not in component or values.get(component["when"]) is True
 
 
-def secret_file(root, item, key):
-  # A changed module needs fresh credentials even if its public ID is unchanged.
-  scope = json.dumps([item["source"], item["id"], item["manifest"], key]).encode()
-  return root / "private" / hashlib.sha256(scope).hexdigest()
+def secret_file(root, item, key, *, legacy=False):
+  scope = [item["source"], item["id"]]
+  if legacy:
+    scope.append(item["manifest"])
+  return root / "private" / hashlib.sha256(json.dumps([*scope, key]).encode()).hexdigest()
+
+
+def secret_files(root, item):
+  """Map each declared private setting to its stable and legacy paths, in lookup order."""
+  return {r["id"]: (secret_file(root, item, r["id"]), secret_file(root, item, r["id"], legacy=True))
+          for r in item.get("settings", []) if r["type"] == "secret"}
+
+
+def saved_secret(paths):
+  # Services can start before Galaxy has migrated the currently installed manifest.
+  if paths[0].parent.is_symlink():
+    return None
+  for path in paths:
+    try:
+      info = path.lstat()
+    except FileNotFoundError:
+      continue
+    return path if stat.S_ISREG(info.st_mode) and info.st_size <= 4096 else None
+  return None
 
 
 def location(manifest):
@@ -194,7 +224,7 @@ def validate(item, files):
       for path in [BINDINGS.get(key, key), *paths]:
         zerog_hooks.validate({"hooks": 2, "platforms": [], "dashcam": False, "firmware": {}, "targets": {path: handler}},
                              ["hooks.py"], item.get("settings", []))
-        if not path.startswith(("openpilot.starpilot.ui.", "openpilot.selfdrive.ui.", "openpilot.starpilot.system.starport.")):
+        if driving_binding(path):
           needed.add("driving")
   exports = ext.get("exports", [])
   records(exports, 32, KEY, "Invalid library exports")
