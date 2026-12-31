@@ -303,6 +303,144 @@ def ensure_prerecord_running():
         pre_thread.start()
         print("[哨兵預錄] 已啟動震動前畫面緩衝")
 
+class SentryVideoWriter:
+    """
+    哨兵影片寫入器：優先用 ffmpeg libx264 編碼 H.264，失敗時退回 cv2 mp4v。
+
+    為什麼不用 cv2.VideoWriter 直接寫 H.264：
+    車上 OpenCV 的 avc1/H264 走 h264_v4l2m2m 硬體編碼器，實測找不到裝置、
+    開不起來；cv2 唯一能寫的 mp4v 雖然錄得出來，但 iPhone 版 Telegram
+    解不了 mp4v，影片傳到手機只會顯示靜止的第一幀（存到相簿才播得動）。
+    車上 ffmpeg 有 libx264 軟體編碼，且已實測可用 pipe:0 餵 rawvideo
+    幀進去編 H.264，產出的影片 Telegram 可直接播放。
+
+    注意車上 ffmpeg 是精簡版：輸入只能用 pipe:0，不能用 "-"；
+    協定只支援 file 與 pipe。所以指令形狀固定如下，不要改成 "-i -"。
+
+    備援策略：ffmpeg 起不來、啟動後立刻結束、或錄影中 pipe 斷掉
+    (BrokenPipeError 等)，就切換成 cv2 mp4v VideoWriter 繼續錄，
+    確保警報影片不會整支遺失。mp4v 在 Telegram 上播不動，但本地檔案
+    完整、存到相簿可播放，總比沒錄到好。錄影中途才斷 pipe 時，
+    mp4v 會覆寫同一個檔案路徑，斷掉之前那段畫面會遺失，
+    但斷掉之後的畫面會完整保留下來。
+    """
+
+    def __init__(self, video_path, fps, out_w, out_h):
+        # 保存輸出路徑與影像規格，備援切換 mp4v 時還要用到同一組參數
+        self.video_path = video_path
+        self.fps = fps
+        self.out_w = out_w
+        self.out_h = out_h
+        self.proc = None        # ffmpeg 子程序，None 代表目前沒在用 ffmpeg
+        self.cv_writer = None   # cv2 mp4v 備援寫入器，None 代表還沒切換
+        self.released = False   # 防止 release() 被重複呼叫（正常結束與 finally 都會呼叫）
+        try:
+            # 組 ffmpeg 指令：從 pipe:0 讀 BGR rawvideo 原始幀，
+            # 用 libx264 編成 H.264，yuv420p 是手機/Telegram 相容性最好的像素格式，
+            # +faststart 把 moov 索引移到檔頭，Telegram 才能邊下載邊播。
+            # preset veryfast 是在 comma 的 CPU 上兼顧編碼速度與畫質的選擇，
+            # 太慢的 preset 會讓 pipe 塞住、錄影迴圈被 write 擋住而掉幀。
+            cmd = [
+                "ffmpeg", "-v", "error", "-y",
+                "-f", "rawvideo", "-pix_fmt", "bgr24",
+                "-s", f"{out_w}x{out_h}", "-r", str(fps),
+                "-i", "pipe:0",
+                "-an",  # 哨兵影片沒有音訊，明確停用音訊串流
+                "-c:v", "libx264", "-preset", "veryfast",
+                "-pix_fmt", "yuv420p",
+                "-movflags", "+faststart",
+                video_path,
+            ]
+            self.proc = subprocess.Popen(
+                cmd,
+                stdin=subprocess.PIPE,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            # Popen 成功只代表程序有啟動，不代表 ffmpeg 沒立刻出錯結束
+            # （例如 libx264 不存在）。等一小段時間檢查它還活著，
+            # 死了就立刻切 mp4v，不要等到第一幀寫入才發現。
+            time.sleep(0.1)
+            if self.proc.poll() is not None:
+                raise RuntimeError(f"ffmpeg 啟動後立刻結束，exit code={self.proc.returncode}")
+            print("[哨兵錄影] 使用 ffmpeg libx264 編碼 H.264")
+        except Exception as e:
+            # ffmpeg 找不到、啟動失敗或立刻結束，都退回 mp4v 保底
+            print(f"[哨兵錄影] ffmpeg H.264 啟動失敗，退回 cv2 mp4v: {e}")
+            self.proc = None
+            self._start_cv_writer()
+
+    def _start_cv_writer(self):
+        """開啟 cv2 mp4v 備援寫入器（覆寫同一個輸出路徑）。"""
+        fourcc = cv2.VideoWriter_fourcc(*'mp4v')
+        self.cv_writer = cv2.VideoWriter(
+            self.video_path, fourcc, self.fps, (self.out_w, self.out_h)
+        )
+
+    def _fallback_to_mp4v(self, reason):
+        """錄影中 ffmpeg 出問題時，切換到 mp4v 繼續錄剩下的畫面。"""
+        print(f"[哨兵錄影] ffmpeg pipe 中斷，退回 cv2 mp4v 繼續錄影: {reason}")
+        # 先收掉壞掉的 ffmpeg 程序，避免殭屍程序佔著檔案
+        if self.proc is not None:
+            try:
+                self.proc.kill()
+                self.proc.wait(timeout=2)
+            except Exception:
+                pass
+            self.proc = None
+        if self.cv_writer is None:
+            self._start_cv_writer()
+
+    def write(self, frame):
+        """寫入一幀 BGR 影像。介面與 cv2.VideoWriter.write 相同。"""
+        if self.released:
+            return
+        # 保險：尺寸不對先 resize，避免 rawvideo 幀大小不一致讓 ffmpeg 解錯位
+        if frame.shape[0] != self.out_h or frame.shape[1] != self.out_w:
+            frame = cv2.resize(frame, (self.out_w, self.out_h))
+        if self.proc is not None:
+            try:
+                # rawvideo 沒有檔頭，每幀就是 out_w*out_h*3 bytes 的 BGR 資料，
+                # 必須是連續記憶體的 uint8 陣列，tobytes() 才能直接餵進 pipe
+                self.proc.stdin.write(
+                    np.ascontiguousarray(frame, dtype=np.uint8).tobytes()
+                )
+                return
+            except (BrokenPipeError, OSError, ValueError) as e:
+                # pipe 斷掉（ffmpeg 中途死掉）：切 mp4v，並把這一幀補寫進去
+                self._fallback_to_mp4v(e)
+        if self.cv_writer is not None:
+            self.cv_writer.write(frame)
+
+    def release(self):
+        """結束錄影：關 pipe 讓 ffmpeg 收尾寫 moov，或釋放 cv2 寫入器。"""
+        if self.released:
+            return
+        self.released = True
+        if self.proc is not None:
+            try:
+                # 關閉 stdin 等於通知 ffmpeg 沒有更多幀了，
+                # 它會把剩下的編碼做完並寫入 moov 索引（faststart 移到檔頭）
+                self.proc.stdin.close()
+            except (BrokenPipeError, OSError, ValueError):
+                pass
+            try:
+                self.proc.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                # ffmpeg 卡住不結束就強制砍掉，避免哨兵執行緒被拖死；
+                # 這種情況下檔案可能不完整，但不能讓警報流程整個停擺
+                print("[哨兵錄影] ffmpeg 收尾逾時，強制結束")
+                self.proc.kill()
+                try:
+                    self.proc.wait(timeout=2)
+                except Exception:
+                    pass
+            self.proc = None
+        if self.cv_writer is not None:
+            self.cv_writer.release()
+            self.cv_writer = None
+
+
 def capture_photo_and_record_video(delta, voltage_mv):
     """
     1. 瞬間抓拍一張「前廣角 + 車內」雙鏡頭拼接 JPG 並立刻推播
@@ -367,14 +505,22 @@ def capture_photo_and_record_video(delta, voltage_mv):
         send_media_alert("ES300h 停車哨兵警報", msg_photo, file_path=img_path, is_video=False, priority="urgent")
 
         out_h, out_w = first_frame.shape[:2]
+        # H.264 的 yuv420p 要求寬高都是偶數，奇數就各加 1 再 resize，
+        # 後面每一幀都會被 resize 成 (out_w, out_h)，規格保持一致
         if out_h % 2 != 0:
             out_h += 1
+        if out_w % 2 != 0:
+            out_w += 1
+        if first_frame.shape[0] != out_h or first_frame.shape[1] != out_w:
             first_frame = cv2.resize(first_frame, (out_w, out_h))
 
         video_path = os.path.join(SNAPSHOT_DIR, f"sentry_{timestamp}.mp4")
-        fourcc = cv2.VideoWriter_fourcc(*'mp4v')
         fps = 15.0
-        video_writer = cv2.VideoWriter(video_path, fourcc, fps, (out_w, out_h))
+        # 用 SentryVideoWriter 取代原本的 cv2 mp4v：優先 ffmpeg libx264
+        # 編 H.264（Telegram 可直接播放），ffmpeg 出問題自動退回 mp4v 保底。
+        # write()/release() 介面與 cv2.VideoWriter 相同，下面的預錄段寫入、
+        # 補幀邏輯與 finally 釋放都不用改。
+        video_writer = SentryVideoWriter(video_path, fps, out_w, out_h)
 
         # 取出預錄段（震動前畫面），先寫入影片，後段接著錄
         with pre_buffer_lock:
