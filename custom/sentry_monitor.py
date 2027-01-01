@@ -3,6 +3,7 @@ import math
 import os
 import glob
 import subprocess
+import signal
 import threading
 import requests
 import numpy as np
@@ -441,6 +442,120 @@ class SentryVideoWriter:
             self.cv_writer = None
 
 
+def get_audio_enabled():
+    """讀取哨兵錄音開關 (/data/tailscale/sentry_audio.txt)：檔案內容為 0 時關閉，其餘（含檔案不存在）預設開啟。"""
+    return _read_local_setting("/data/tailscale/sentry_audio.txt", "1") != "0"
+
+
+class SentryAudioRecorder:
+    """
+    哨兵麥克風錄音器：用 arecord 錄 comma 4 內建麥克風，錄完再混進影片。
+
+    2027-01-01 車上實測：ALSA 錄音裝置是 card 0 device 0
+    (sdm845-tavil-snd-card, MultiMedia1)，arecord -D hw:0,0
+    -f S16_LE -r 16000 -c 1 錄 3 秒，峰值 11591（滿格 32767），
+    麥克風有聲音進來，不需要另外調 mixer 路由。
+
+    為什麼不直接把音訊餵給編碼影片的那支 ffmpeg：車上 ffmpeg 是
+    精簡版，協定只有 file 與 pipe，pipe:0 已被 rawvideo 佔用；
+    而且預錄段（震動前畫面）沒有對應的預錄聲音，音訊只能從觸發
+    後開始錄。所以做法是 arecord 先錄成 wav 暫存檔，影片錄完後
+    再用第二支 ffmpeg 把音訊延遲「預錄段長度」後混進 mp4，
+    聲畫才會對齊。任何一步失敗就保留原本的無聲影片，
+    警報推播不中斷。
+    """
+
+    def __init__(self, wav_path):
+        self.wav_path = wav_path
+        self.proc = None
+
+    def start(self):
+        """啟動 arecord 背景錄音；啟動失敗回傳 False，哨兵照常錄無聲影片。"""
+        try:
+            self.proc = subprocess.Popen(
+                ["arecord", "-D", "hw:0,0", "-f", "S16_LE",
+                 "-r", "16000", "-c", "1", "-t", "wav", self.wav_path],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            # 跟影片寫入器一樣，Popen 成功不代表 arecord 沒立刻出錯
+            # （例如裝置被佔用），等一下確認它還活著
+            time.sleep(0.1)
+            if self.proc.poll() is not None:
+                print(f"[哨兵錄音] arecord 啟動後立刻結束，exit code={self.proc.returncode}，本次影片無聲")
+                self.proc = None
+                return False
+            print("[哨兵錄音] 麥克風錄音已啟動 (hw:0,0, 16kHz 單聲道)")
+            return True
+        except Exception as e:
+            print(f"[哨兵錄音] arecord 啟動失敗，本次影片無聲: {e}")
+            self.proc = None
+            return False
+
+    def stop(self):
+        """停止錄音並回傳 wav 路徑；沒錄成回傳 None。"""
+        if self.proc is None:
+            return None
+        try:
+            # arecord 收到 SIGINT 會正常收尾、把 wav 檔頭的長度寫正確；
+            # 直接 kill 會留下檔頭長度為 0 的 wav，ffmpeg 可能讀不到
+            self.proc.send_signal(signal.SIGINT)
+            self.proc.wait(timeout=3)
+        except Exception:
+            try:
+                self.proc.kill()
+                self.proc.wait(timeout=2)
+            except Exception:
+                pass
+        self.proc = None
+        # 檔太小代表幾乎沒錄到（只有 44 bytes 檔頭），當作沒錄成
+        try:
+            if os.path.getsize(self.wav_path) > 4096:
+                return self.wav_path
+        except OSError:
+            pass
+        return None
+
+
+def mux_audio_into_video(video_path, wav_path, delay_seconds):
+    """
+    把 wav 音訊混進已錄好的 mp4（影像直接 copy 不重編，音訊編 AAC）。
+
+    delay_seconds 是預錄段長度：影片開頭那幾秒是震動前畫面，
+    沒有對應聲音，所以音訊要往後延這麼多秒才跟畫面對齊。
+    成功就用有聲版覆蓋原影片並回傳 True；失敗保留原無聲影片回傳 False。
+    """
+    tmp_path = video_path + ".audio.mp4"
+    try:
+        # 用 -itsoffset 把音訊時間軸往後延，不用 adelay 濾鏡：
+        # 車上 ffmpeg 是精簡版，濾鏡不一定齊全，itsoffset 是核心功能最保險
+        cmd = [
+            "ffmpeg", "-v", "error", "-y",
+            "-i", video_path,
+            "-itsoffset", f"{max(0.0, delay_seconds):.3f}",
+            "-i", wav_path,
+            "-map", "0:v", "-map", "1:a",
+            "-c:v", "copy",          # 影像不重編，速度快也不掉畫質
+            "-c:a", "aac", "-b:a", "64k",
+            "-movflags", "+faststart",
+            tmp_path,
+        ]
+        subprocess.run(cmd, timeout=60, check=True, stdin=subprocess.DEVNULL,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        if os.path.getsize(tmp_path) <= 0:
+            raise RuntimeError("混音輸出檔案是空的")
+        os.replace(tmp_path, video_path)
+        print(f"[哨兵錄音] 音訊已混入影片（延遲 {delay_seconds:.1f} 秒對齊預錄段）")
+        return True
+    except Exception as e:
+        print(f"[哨兵錄音] 混音失敗，保留無聲影片: {e}")
+        try:
+            os.remove(tmp_path)
+        except OSError:
+            pass
+        return False
+
+
 def capture_photo_and_record_video(delta, voltage_mv):
     """
     1. 瞬間抓拍一張「前廣角 + 車內」雙鏡頭拼接 JPG 並立刻推播
@@ -523,6 +638,7 @@ def capture_photo_and_record_video(delta, voltage_mv):
         video_writer = SentryVideoWriter(video_path, fps, out_w, out_h)
 
         # 取出預錄段（震動前畫面），先寫入影片，後段接著錄
+        pre_written = 0  # 預錄段實際寫入幀數，之後音訊延遲對齊要用
         with pre_buffer_lock:
             pre_frames = list(pre_buffer)
             pre_buffer.clear()
@@ -540,7 +656,17 @@ def capture_photo_and_record_video(delta, voltage_mv):
                 for _ in range(max(1, expected - written)):
                     video_writer.write(img)
                     written += 1
+        if pre_frames:
+            pre_written = written
         print(f"開始錄製 {record_seconds} 秒雙鏡頭哨兵影片 ({out_w}x{out_h}): {video_path}")
+        # 麥克風從即時錄影開始錄（預錄段沒有聲音，混音時再延遲對齊）；
+        # 開關關閉或 arecord 起不來就錄無聲影片，流程照常
+        audio_recorder = None
+        if get_audio_enabled():
+            audio_recorder = SentryAudioRecorder(
+                os.path.join(SNAPSHOT_DIR, f"sentry_{timestamp}.wav"))
+            if not audio_recorder.start():
+                audio_recorder = None
         start_rec = time.time()
         frame_interval = 1.0 / fps
         last_write = 0
@@ -564,6 +690,15 @@ def capture_photo_and_record_video(delta, voltage_mv):
 
         video_writer.release()
         video_writer = None
+        # 停錄音並把音訊混進影片；失敗就推原本的無聲版，不擋警報
+        if audio_recorder is not None:
+            wav_path = audio_recorder.stop()
+            if wav_path is not None:
+                mux_audio_into_video(video_path, wav_path, pre_written / fps)
+                try:
+                    os.remove(wav_path)
+                except OSError:
+                    pass
         print("雙鏡頭影片錄製完成，準備推播至手機...")
 
         msg_video = f"ES300h 現場錄影存證 ({cam_desc} / {record_seconds}秒)\n時間: {time.strftime('%Y-%m-%d %H:%M:%S')}"
