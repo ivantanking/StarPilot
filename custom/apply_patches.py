@@ -241,29 +241,48 @@ for fp in glob.glob("**/starpilot/ui/onroad_navigation.py", recursive=True):
     print("Patched arrival AM/PM:", fp)
 
 
+
 # 開啟 u-blox 北斗+Galileo (CFG-GNSS)，關閉 GLONASS；錨點為第一個 UBX-CFG-NAV5 註解
 for fp in glob.glob("**/ubloxd/pigeond.py", recursive=True):
   txt = open(fp).read()
   if "CFG-GNSS" not in txt and "      # UBX-CFG-NAV5 (0x06 0x24)\n" in txt:
-    gnss_code = """      # UBX-CFG-GNSS (0x06 0x3E): 開啟北斗+Galileo，關閉 GLONASS (客製 patch)
-      # 台灣上空北斗衛星多；M8 最多同時 3 個主要系統，故 GPS+北斗+Galileo+QZSS+SBAS。
-      # 若模組不接受此設定會回 NACK，send_with_ack 回 False，初始化照常進行、定位維持原樣。
+    gnss_code = """      # UBX-CFG-GNSS (0x06 0x3E): 開啟北斗+Galileo，關閉 GLONASS (客製 patch v2)
+      # 先 poll 模組現有設定，保留通道分配，只改 enable 位元，相容 M8/M9/M10。
+      # 台灣上空北斗衛星多；失敗或 NACK 都不中斷初始化，定位維持原樣。
       try:
-        _gnss_blocks = [
-          (0, 8, 16, 0x010001),  # GPS     enable, L1 C/A
-          (1, 1, 3, 0x010001),   # SBAS    enable, L1 C/A
-          (2, 4, 8, 0x010001),   # Galileo enable, E1
-          (3, 8, 16, 0x010001),  # BeiDou  enable, B1I
-          (4, 0, 0, 0x000000),   # IMES    disable
-          (5, 0, 3, 0x010001),   # QZSS    enable, L1 C/A
-          (6, 0, 0, 0x000000),   # GLONASS disable
-        ]
-        _payload = bytes([0, 72, 32, len(_gnss_blocks)])
-        for _gid, _res, _max, _flags in _gnss_blocks:
-          _payload += bytes([_gid, _res, _max]) + _flags.to_bytes(4, "little")
-        _msg = b"\\xB5\\x62\\x06\\x3E" + len(_payload).to_bytes(2, "little") + _payload
-        pigeon.send_with_ack(add_ubx_checksum(_msg))
-        cloudlog.warning("CFG-GNSS sent: GPS+BeiDou+Galileo+QZSS+SBAS")
+        pigeon.send(add_ubx_checksum(b"\\xB5\\x62\\x06\\x3E\\x00\\x00"))
+        _buf = b""
+        _payload = None
+        for _ in range(100):
+          _buf += pigeon.receive()
+          _i = _buf.find(b"\\xB5\\x62\\x06\\x3E")
+          if _i >= 0 and len(_buf) >= _i + 6:
+            _len = _buf[_i + 4] | (_buf[_i + 5] << 8)
+            if len(_buf) >= _i + 6 + _len + 2:
+              _payload = bytearray(_buf[_i + 6:_i + 6 + _len])
+              break
+          time.sleep(0.01)
+        if _payload is None or len(_payload) < 4:
+          cloudlog.warning("CFG-GNSS poll no response, keeping defaults")
+        else:
+          _enable = {0, 1, 2, 3, 5}  # GPS, SBAS, Galileo, BeiDou, QZSS
+          for _b in range(_payload[3]):
+            _o = 4 + _b * 8
+            _gid = _payload[_o]
+            _flags = int.from_bytes(_payload[_o + 4:_o + 8], "little")
+            if _gid in _enable:
+              _flags |= 0x01
+              if (_flags >> 16) & 0xFF == 0:
+                _flags |= 0x01 << 16  # sigCfgMask 未設定時補 L1
+            else:
+              _flags &= ~0x01
+            _payload[_o + 4:_o + 8] = _flags.to_bytes(4, "little")
+          _msg = b"\\xB5\\x62\\x06\\x3E" + len(_payload).to_bytes(2, "little") + bytes(_payload)
+          pigeon.send(add_ubx_checksum(_msg))
+          if pigeon.wait_for_ack():
+            cloudlog.warning("CFG-GNSS ACK: GPS+BeiDou+Galileo+QZSS+SBAS enabled")
+          else:
+            cloudlog.warning("CFG-GNSS NACK, keeping default constellations")
       except Exception:
         cloudlog.exception("CFG-GNSS failed, keeping default constellations")
 
