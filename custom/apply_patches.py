@@ -239,3 +239,35 @@ for fp in glob.glob("**/starpilot/ui/onroad_navigation.py", recursive=True):
   if new_txt != txt:
     open(fp, "w").write(new_txt)
     print("Patched arrival AM/PM:", fp)
+
+
+# 開啟 u-blox 北斗+Galileo (CFG-GNSS)，關閉 GLONASS；錨點為第一個 UBX-CFG-NAV5 註解
+for fp in glob.glob("**/ubloxd/pigeond.py", recursive=True):
+  txt = open(fp).read()
+  if "CFG-GNSS" not in txt and "      # UBX-CFG-NAV5 (0x06 0x24)\n" in txt:
+    gnss_code = """      # UBX-CFG-GNSS (0x06 0x3E): 開啟北斗+Galileo，關閉 GLONASS (客製 patch)
+      # 台灣上空北斗衛星多；M8 最多同時 3 個主要系統，故 GPS+北斗+Galileo+QZSS+SBAS。
+      # 若模組不接受此設定會回 NACK，send_with_ack 回 False，初始化照常進行、定位維持原樣。
+      try:
+        _gnss_blocks = [
+          (0, 8, 16, 0x010001),  # GPS     enable, L1 C/A
+          (1, 1, 3, 0x010001),   # SBAS    enable, L1 C/A
+          (2, 4, 8, 0x010001),   # Galileo enable, E1
+          (3, 8, 16, 0x010001),  # BeiDou  enable, B1I
+          (4, 0, 0, 0x000000),   # IMES    disable
+          (5, 0, 3, 0x010001),   # QZSS    enable, L1 C/A
+          (6, 0, 0, 0x000000),   # GLONASS disable
+        ]
+        _payload = bytes([0, 72, 32, len(_gnss_blocks)])
+        for _gid, _res, _max, _flags in _gnss_blocks:
+          _payload += bytes([_gid, _res, _max]) + _flags.to_bytes(4, "little")
+        _msg = b"\\xB5\\x62\\x06\\x3E" + len(_payload).to_bytes(2, "little") + _payload
+        pigeon.send_with_ack(add_ubx_checksum(_msg))
+        cloudlog.warning("CFG-GNSS sent: GPS+BeiDou+Galileo+QZSS+SBAS")
+      except Exception:
+        cloudlog.exception("CFG-GNSS failed, keeping default constellations")
+
+"""
+    txt = txt.replace("      # UBX-CFG-NAV5 (0x06 0x24)\n", gnss_code + "      # UBX-CFG-NAV5 (0x06 0x24)\n", 1)
+    open(fp, "w").write(txt)
+    print("Patched pigeond CFG-GNSS:", fp)
