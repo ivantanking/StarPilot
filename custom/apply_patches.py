@@ -246,7 +246,7 @@ for fp in glob.glob("**/starpilot/ui/onroad_navigation.py", recursive=True):
 for fp in glob.glob("**/ubloxd/pigeond.py", recursive=True):
   txt = open(fp).read()
   if "CFG-GNSS" not in txt and "      # UBX-CFG-NAV5 (0x06 0x24)\n" in txt:
-    gnss_code = """      # UBX-CFG-GNSS (0x06 0x3E): 全開 GPS+北斗+Galileo+GLONASS+QZSS+SBAS (客製 patch v3)
+    gnss_code = """      # UBX-CFG-GNSS (0x06 0x3E): 開啟北斗+Galileo，關閉 GLONASS (客製 patch v2)
       # 先 poll 模組現有設定，保留通道分配，只改 enable 位元，相容 M8/M9/M10。
       # 台灣上空北斗衛星多；失敗或 NACK 都不中斷初始化，定位維持原樣。
       try:
@@ -265,7 +265,7 @@ for fp in glob.glob("**/ubloxd/pigeond.py", recursive=True):
         if _payload is None or len(_payload) < 4:
           cloudlog.warning("CFG-GNSS poll no response, keeping defaults")
         else:
-          _enable = {0, 1, 2, 3, 5, 6}  # GPS, SBAS, Galileo, BeiDou, QZSS, GLONASS
+          _enable = {0, 1, 2, 3, 5}  # GPS, SBAS, Galileo, BeiDou, QZSS
           for _b in range(_payload[3]):
             _o = 4 + _b * 8
             _gid = _payload[_o]
@@ -280,7 +280,7 @@ for fp in glob.glob("**/ubloxd/pigeond.py", recursive=True):
           _msg = b"\\xB5\\x62\\x06\\x3E" + len(_payload).to_bytes(2, "little") + bytes(_payload)
           pigeon.send(add_ubx_checksum(_msg))
           if pigeon.wait_for_ack():
-            cloudlog.warning("CFG-GNSS ACK: all constellations enabled")
+            cloudlog.warning("CFG-GNSS ACK: GPS+BeiDou+Galileo+QZSS+SBAS enabled")
           else:
             cloudlog.warning("CFG-GNSS NACK, keeping default constellations")
       except Exception:
