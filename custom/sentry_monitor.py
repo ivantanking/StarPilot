@@ -474,7 +474,7 @@ class SentryAudioRecorder:
         try:
             self.proc = subprocess.Popen(
                 ["arecord", "-D", "hw:0,0", "-f", "S16_LE",
-                 "-r", "16000", "-c", "1", "-t", "wav", self.wav_path],
+                 "-r", "16000", "-c", "1", "-t", "raw", self.wav_path],
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
             )
@@ -533,6 +533,7 @@ def mux_audio_into_video(video_path, wav_path, delay_seconds):
             "ffmpeg", "-v", "error", "-y",
             "-i", video_path,
             "-itsoffset", f"{max(0.0, delay_seconds):.3f}",
+            "-f", "s16le", "-ar", "16000", "-ac", "1",  # raw PCM，車上 ffmpeg 無 wav demuxer
             "-i", wav_path,
             "-map", "0:v", "-map", "1:a",
             "-c:v", "copy",          # 影像不重編，速度快也不掉畫質
@@ -540,8 +541,10 @@ def mux_audio_into_video(video_path, wav_path, delay_seconds):
             "-movflags", "+faststart",
             tmp_path,
         ]
-        subprocess.run(cmd, timeout=60, check=True, stdin=subprocess.DEVNULL,
-                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        _r = subprocess.run(cmd, timeout=60, stdin=subprocess.DEVNULL,
+                            stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+        if _r.returncode != 0:
+            raise RuntimeError(f"ffmpeg exit {_r.returncode}: {_r.stderr.strip()[-300:]}")
         if os.path.getsize(tmp_path) <= 0:
             raise RuntimeError("混音輸出檔案是空的")
         os.replace(tmp_path, video_path)
