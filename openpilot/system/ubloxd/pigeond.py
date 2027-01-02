@@ -211,6 +211,28 @@ def init_pigeon(pigeon: TTYPigeon) -> bool:
       # UBX-CFG-RATE (0x06 0x08)
       pigeon.send_with_ack(b"\xB5\x62\x06\x08\x06\x00\x64\x00\x01\x00\x00\x00\x79\x10")
 
+      # UBX-CFG-GNSS (0x06 0x3E): 開啟北斗+Galileo，關閉 GLONASS (客製 patch)
+      # 台灣上空北斗衛星多；M8 最多同時 3 個主要系統，故 GPS+北斗+Galileo+QZSS+SBAS。
+      # 若模組不接受此設定會回 NACK，send_with_ack 回 False，初始化照常進行、定位維持原樣。
+      try:
+        _gnss_blocks = [
+          (0, 8, 16, 0x010001),  # GPS     enable, L1 C/A
+          (1, 1, 3, 0x010001),   # SBAS    enable, L1 C/A
+          (2, 4, 8, 0x010001),   # Galileo enable, E1
+          (3, 8, 16, 0x010001),  # BeiDou  enable, B1I
+          (4, 0, 0, 0x000000),   # IMES    disable
+          (5, 0, 3, 0x010001),   # QZSS    enable, L1 C/A
+          (6, 0, 0, 0x000000),   # GLONASS disable
+        ]
+        _payload = bytes([0, 72, 32, len(_gnss_blocks)])
+        for _gid, _res, _max, _flags in _gnss_blocks:
+          _payload += bytes([_gid, _res, _max]) + _flags.to_bytes(4, "little")
+        _msg = b"\xB5\x62\x06\x3E" + len(_payload).to_bytes(2, "little") + _payload
+        pigeon.send_with_ack(add_ubx_checksum(_msg))
+        cloudlog.warning("CFG-GNSS sent: GPS+BeiDou+Galileo+QZSS+SBAS")
+      except Exception:
+        cloudlog.exception("CFG-GNSS failed, keeping default constellations")
+
       # UBX-CFG-NAV5 (0x06 0x24)
       pigeon.send_with_ack(b"\xB5\x62\x06\x24\x24\x00\x07\x00\x04\x03\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x5C\xAB")
 
